@@ -1,0 +1,6 @@
+{
+  "name": "Instituto Teológico COMBAVE",
+  "description": "Plataforma digital gratuita de ensino teológico da Comunidade Batista Vida Efatá (COMBAVE). Conhecimento bíblico, formação teológica e serviço cristão.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

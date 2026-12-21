@@ -1,0 +1,56 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Bloqueio padrão global
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isAdminEmail() {
+      return isSignedIn() && request.auth.token.email == 'prwaldirfranco@gmail.com';
+    }
+
+    function isAllowedAcademicFile() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && (
+          request.resource.contentType == 'application/pdf' ||
+          request.resource.contentType == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        );
+    }
+
+    // Trabalhos acadêmicos privados dos alunos (PDF / DOCX, máx 10 MB)
+    // Nota: em bancos Firestore nomeados (Enterprise), regras de Storage não acessam
+    // firestore.get() diretamente. Professores atribuídos precisam de Custom Claims ou URL assinada via backend.
+    match /submissions/{courseId}/{moduleId}/{studentId}/{fileName} {
+      allow read: if isSignedIn() && (request.auth.uid == studentId || isAdminEmail());
+      allow create, update: if isSignedIn()
+        && request.auth.uid == studentId
+        && isAllowedAcademicFile();
+      allow delete: if isAdminEmail();
+    }
+
+    // Apostilas e materiais de curso (somente admin envia; autenticados verificados leem)
+    match /materials/{courseId}/{moduleId}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdminEmail() && isAllowedAcademicFile();
+      allow delete: if isAdminEmail();
+    }
+
+    // Biblioteca Teológica Digital (PDF até 15 MB; somente admin envia; autenticados verificados leem)
+    match /library/{discipline}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdminEmail()
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 15 * 1024 * 1024
+        && request.resource.contentType == 'application/pdf';
+      allow delete: if isAdminEmail();
+    }
+  }
+}

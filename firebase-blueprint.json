@@ -1,0 +1,506 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil privado do usuário do Instituto Teológico COMBAVE com papel RBAC e dados de contato.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "minLength": 5, "maxLength": 180 },
+        "role": { "type": "string", "enum": ["admin", "professor", "aluno"] },
+        "phone": { "type": "string", "maxLength": 30 },
+        "church": { "type": "string", "maxLength": 140 },
+        "city": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["ativo", "inativo"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "status", "createdAt", "updatedAt"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Curso oficial do instituto (Formação Teológica Completa ou Curso Livre).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 120, "pattern": "^[a-z0-9\\-]+$" },
+        "category": { "type": "string", "enum": ["formacao_completa", "curso_livre"] },
+        "summary": { "type": "string", "minLength": 10, "maxLength": 600 },
+        "durationMonths": { "type": "integer" },
+        "workloadHours": { "type": "integer" },
+        "minPassingGrade": { "type": "number" },
+        "examWeight": { "type": "number" },
+        "assignmentWeight": { "type": "number" },
+        "professorId": { "type": "string", "maxLength": 128 },
+        "professorName": { "type": "string", "maxLength": 120 },
+        "issuerType": { "type": "string", "enum": ["proprio", "parceiro"] },
+        "partnerInstitution": { "type": "string", "maxLength": 160 },
+        "published": { "type": "boolean" },
+        "order": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "slug", "category", "summary", "durationMonths", "workloadHours", "minPassingGrade", "examWeight", "assignmentWeight", "issuerType", "published", "order", "createdAt", "updatedAt"]
+    },
+    "Module": {
+      "title": "Module",
+      "description": "Módulo acadêmico vinculado a um curso.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "order": { "type": "integer" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 500 },
+        "workloadHours": { "type": "integer" },
+        "requiredReading": { "type": "string", "maxLength": 600 },
+        "releaseDate": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "order", "title", "workloadHours", "createdAt", "updatedAt"]
+    },
+    "Lesson": {
+      "title": "Lesson",
+      "description": "Aula ou videoaula vinculada a um módulo e curso.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "moduleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "order": { "type": "integer" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "contentSummary": { "type": "string", "maxLength": 1200 },
+        "videoUrl": { "type": "string", "maxLength": 400 },
+        "durationMinutes": { "type": "integer" },
+        "releaseDate": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "moduleId", "order", "title", "durationMinutes", "createdAt", "updatedAt"]
+    },
+    "Material": {
+      "title": "Material",
+      "description": "Apostila em PDF, leitura obrigatória ou material complementar de um módulo.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "moduleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "materialType": { "type": "string", "enum": ["apostila_pdf", "leitura_obrigatoria", "complementar"] },
+        "fileUrl": { "type": "string", "maxLength": 500 },
+        "storagePath": { "type": "string", "maxLength": 400 },
+        "description": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "moduleId", "title", "materialType", "fileUrl", "createdAt"]
+    },
+    "Enrollment": {
+      "title": "Enrollment",
+      "description": "Matrícula do aluno em um curso. ID determinístico: studentId_courseId.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseTitle": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "status": { "type": "string", "enum": ["ativa", "concluida", "trancada"] },
+        "progressPercent": { "type": "number" },
+        "completedModuleIds": { "type": "array" },
+        "completedLessonIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "studentName", "courseId", "courseTitle", "status", "progressPercent", "completedModuleIds", "createdAt", "updatedAt"]
+    },
+    "Exam": {
+      "title": "Exam",
+      "description": "Prova vinculada a um módulo (peso 60% na média).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "moduleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "instructions": { "type": "string", "maxLength": 1200 },
+        "durationMinutes": { "type": "integer" },
+        "maxAttempts": { "type": "integer" },
+        "weight": { "type": "number" },
+        "published": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "moduleId", "title", "maxAttempts", "weight", "published", "createdAt", "updatedAt"]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "Enunciado público da questão (sem gabarito) para leitura segura por alunos matriculados.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "questionType": { "type": "string", "enum": ["multipla_escolha", "verdadeiro_falso"] },
+        "prompt": { "type": "string", "minLength": 5, "maxLength": 800 },
+        "options": { "type": "array" },
+        "points": { "type": "number" },
+        "order": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "examId", "courseId", "questionType", "prompt", "options", "points", "order", "createdAt"]
+    },
+    "QuestionKey": {
+      "title": "QuestionKey",
+      "description": "Gabarito protegido da questão (leitura/escrita exclusiva para administrador e professor atribuído).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "correctIndex": { "type": "integer" },
+        "points": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "examId", "courseId", "correctIndex", "points", "updatedAt"]
+    },
+    "ExamAttempt": {
+      "title": "ExamAttempt",
+      "description": "Tentativa de prova registrada para um aluno (respostas bloqueadas ao enviar; correção apenas por staff autorizado).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "moduleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "attemptNumber": { "type": "integer" },
+        "answers": { "type": "object" },
+        "score": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "autoGraded": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["em_andamento", "enviada", "finalizada"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "gradedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "examId", "courseId", "moduleId", "studentId", "attemptNumber", "status", "createdAt"]
+    },
+    "Assignment": {
+      "title": "Assignment",
+      "description": "Trabalho acadêmico obrigatório de um módulo (peso 40% na média).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "moduleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "instructions": { "type": "string", "maxLength": 1500 },
+        "weight": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseId", "moduleId", "title", "weight", "createdAt"]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Envio de trabalho acadêmico (PDF/DOCX) pelo aluno.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignmentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "moduleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "fileName": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "fileUrl": { "type": "string", "maxLength": 600 },
+        "storagePath": { "type": "string", "maxLength": 400 },
+        "contentType": { "type": "string", "maxLength": 120 },
+        "fileSizeBytes": { "type": "integer" },
+        "status": { "type": "string", "enum": ["enviado", "corrigido", "devolvido"] },
+        "score": { "type": "number" },
+        "feedback": { "type": "string", "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "assignmentId", "courseId", "moduleId", "studentId", "fileName", "fileUrl", "status", "createdAt", "updatedAt"]
+    },
+    "Grade": {
+      "title": "Grade",
+      "description": "Nota oficial do módulo (Prova 60% + Trabalho 40%, recuperação e histórico, mínimo 7,0 para aprovação).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "moduleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "moduleTitle": { "type": "string", "maxLength": 160 },
+        "examScore": { "type": "number" },
+        "assignmentScore": { "type": "number" },
+        "recoveryScore": { "type": "number" },
+        "previousAverage": { "type": "number" },
+        "finalAverage": { "type": "number" },
+        "history": { "type": "array" },
+        "status": { "type": "string", "enum": ["pendente", "em_recuperacao", "aprovado", "reprovado"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "courseId", "moduleId", "status", "updatedAt"]
+    },
+    "Certificate": {
+      "title": "Certificate",
+      "description": "Registro oficial de certificado emitido (acesso restrito ao aluno e administração).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "certificateNumber": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authenticityCode": { "type": "string", "minLength": 6, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseTitle": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "workloadHours": { "type": "integer" },
+        "completedAt": { "type": "string", "maxLength": 40 },
+        "issuerType": { "type": "string", "enum": ["proprio", "parceiro"] },
+        "partnerInstitution": { "type": "string", "maxLength": 160 },
+        "institutionalSignature": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "status": { "type": "string", "enum": ["emitido", "revogado"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "certificateNumber", "authenticityCode", "studentId", "studentName", "courseId", "courseTitle", "workloadHours", "completedAt", "issuerType", "institutionalSignature", "status", "createdAt"]
+    },
+    "CertificateVerification": {
+      "title": "CertificateVerification",
+      "description": "Registro público indexado por código de autenticidade para validação de certificados sem expor PII sensível.",
+      "type": "object",
+      "properties": {
+        "authenticityCode": { "type": "string", "minLength": 6, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "certificateNumber": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "courseTitle": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "workloadHours": { "type": "integer" },
+        "completedAt": { "type": "string", "maxLength": 40 },
+        "issuerType": { "type": "string", "enum": ["proprio", "parceiro"] },
+        "partnerInstitution": { "type": "string", "maxLength": 160 },
+        "institutionalSignature": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "status": { "type": "string", "enum": ["emitido", "revogado"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authenticityCode", "certificateNumber", "studentName", "courseTitle", "workloadHours", "completedAt", "issuerType", "institutionalSignature", "status", "createdAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Comunicado institucional ou acadêmico.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 5, "maxLength": 1500 },
+        "audience": { "type": "string", "enum": ["publico", "alunos", "professores"] },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "body", "audience", "authorId", "createdAt"]
+    },
+    "LibraryItem": {
+      "title": "LibraryItem",
+      "description": "Material da Biblioteca Teológica COMBAVE (com controle de direitos autorais e acesso por curso).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "author": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "discipline": {
+          "type": "string",
+          "enum": [
+            "Teologia Bíblica", "Teologia Sistemática", "História da Igreja",
+            "Hermenêutica", "Homilética", "Eclesiologia", "Missiologia",
+            "Apologética", "Grego Bíblico", "Hebraico Bíblico", "Aconselhamento Pastoral"
+          ]
+        },
+        "description": { "type": "string", "minLength": 5, "maxLength": 1200 },
+        "bibliographicReference": { "type": "string", "maxLength": 600 },
+        "copyrightStatus": { "type": "string", "enum": ["proprio", "dominio_publico", "licenciado"] },
+        "licenseNote": { "type": "string", "maxLength": 400 },
+        "accessScope": { "type": "string", "enum": ["publico", "restrito"] },
+        "allowedCourseIds": { "type": "array" },
+        "primaryCourseId": { "type": "string", "maxLength": 128 },
+        "linkedModuleId": { "type": "string", "maxLength": 128 },
+        "fileUrl": { "type": "string", "maxLength": 600 },
+        "externalUrl": { "type": "string", "maxLength": 600 },
+        "storagePath": { "type": "string", "maxLength": 400 },
+        "recommended": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "author", "discipline", "description", "copyrightStatus", "accessScope", "allowedCourseIds", "recommended", "createdBy", "createdAt", "updatedAt"]
+    },
+    "LibraryHistory": {
+      "title": "LibraryHistory",
+      "description": "Histórico pessoal de materiais consultados na biblioteca. ID determinístico: studentId_itemId.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemTitle": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "discipline": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "accessCount": { "type": "integer" },
+        "lastAccessedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "itemId", "itemTitle", "discipline", "accessCount", "lastAccessedAt"]
+    },
+    "TheologicalTerm": {
+      "title": "TheologicalTerm",
+      "description": "Verbete do Dicionário Teológico COMBAVE.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "term": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "termLower": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "definition": { "type": "string", "minLength": 5, "maxLength": 1800 },
+        "biblicalContext": { "type": "string", "maxLength": 1200 },
+        "biblicalReferences": { "type": "string", "maxLength": 400 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Teologia Bíblica", "Teologia Sistemática", "História da Igreja",
+            "Hermenêutica", "Homilética", "Eclesiologia", "Missiologia",
+            "Apologética", "Grego Bíblico", "Hebraico Bíblico", "Aconselhamento Pastoral"
+          ]
+        },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "term", "termLower", "definition", "biblicalContext", "biblicalReferences", "category", "authorId", "createdAt", "updatedAt"]
+    },
+    "ReadingPlan": {
+      "title": "ReadingPlan",
+      "description": "Plano de Leitura Bíblica público ou vinculado a um curso/módulo.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 800 },
+        "targetPeriod": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "isPublic": { "type": "boolean" },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "moduleId": { "type": "string", "maxLength": 128 },
+        "entries": { "type": "array" },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "description", "targetPeriod", "isPublic", "entries", "authorId", "createdAt", "updatedAt"]
+    },
+    "ReadingProgress": {
+      "title": "ReadingProgress",
+      "description": "Progresso e histórico pessoal em um Plano de Leitura Bíblica. ID determinístico: studentId_planId.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "planId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "completedKeys": { "type": "array" },
+        "history": { "type": "array" },
+        "progressPercent": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "planId", "completedKeys", "history", "progressPercent", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Perfis privados dos usuários (somente proprietário ou administrador)."
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/Course" },
+      "description": "Catálogo de cursos do Instituto Teológico COMBAVE."
+    },
+    "/modules/{moduleId}": {
+      "schema": { "$ref": "#/entities/Module" },
+      "description": "Módulos curriculares vinculados aos cursos."
+    },
+    "/lessons/{lessonId}": {
+      "schema": { "$ref": "#/entities/Lesson" },
+      "description": "Aulas e videoaulas vinculadas aos módulos."
+    },
+    "/materials/{materialId}": {
+      "schema": { "$ref": "#/entities/Material" },
+      "description": "Apostilas PDF, leituras obrigatórias e materiais complementares."
+    },
+    "/enrollments/{enrollmentId}": {
+      "schema": { "$ref": "#/entities/Enrollment" },
+      "description": "Matrículas de alunos nos cursos (ID determinístico studentId_courseId)."
+    },
+    "/exams/{examId}": {
+      "schema": { "$ref": "#/entities/Exam" },
+      "description": "Provas acadêmicas dos módulos (peso 60%)."
+    },
+    "/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/Question" },
+      "description": "Enunciados e alternativas das provas (sem gabarito)."
+    },
+    "/questionKeys/{questionId}": {
+      "schema": { "$ref": "#/entities/QuestionKey" },
+      "description": "Gabaritos protegidos das questões (somente administrador e professor atribuído)."
+    },
+    "/examAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/ExamAttempt" },
+      "description": "Tentativas de prova dos alunos."
+    },
+    "/assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/Assignment" },
+      "description": "Trabalhos acadêmicos obrigatórios (peso 40%)."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Trabalhos enviados pelos alunos."
+    },
+    "/grades/{gradeId}": {
+      "schema": { "$ref": "#/entities/Grade" },
+      "description": "Notas oficiais por aluno e módulo."
+    },
+    "/certificates/{certificateId}": {
+      "schema": { "$ref": "#/entities/Certificate" },
+      "description": "Certificados emitidos aos alunos."
+    },
+    "/certificateVerifications/{code}": {
+      "schema": { "$ref": "#/entities/CertificateVerification" },
+      "description": "Consulta pública pontual por código de autenticidade do certificado."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Comunicados institucionais e avisos acadêmicos."
+    },
+    "/libraryItems/{itemId}": {
+      "schema": { "$ref": "#/entities/LibraryItem" },
+      "description": "Acervo digital da Biblioteca Teológica COMBAVE com controle de direitos autorais e escopo de curso."
+    },
+    "/libraryHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/LibraryHistory" },
+      "description": "Histórico pessoal de consultas na biblioteca digital."
+    },
+    "/theologicalTerms/{termId}": {
+      "schema": { "$ref": "#/entities/TheologicalTerm" },
+      "description": "Glossário do Dicionário Teológico COMBAVE."
+    },
+    "/readingPlans/{planId}": {
+      "schema": { "$ref": "#/entities/ReadingPlan" },
+      "description": "Planos de Leitura Bíblica públicos ou associados a cursos e módulos."
+    },
+    "/readingProgress/{progressId}": {
+      "schema": { "$ref": "#/entities/ReadingProgress" },
+      "description": "Progresso e histórico pessoal do aluno nos planos de leitura."
+    }
+  }
+}
