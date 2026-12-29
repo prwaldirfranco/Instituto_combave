@@ -8,10 +8,27 @@ import {
   fetchStudentEnrollments,
 } from '../lib/firestoreService';
 import { useAuth } from '../context/AuthContext';
-import { Course, CourseModule, Enrollment } from '../types/academic';
+import { CourseCheckoutModal } from '../components/finance/CourseCheckoutModal';
+import { fetchStudentRegistrations } from '../lib/financeService';
+import {
+  COURSE_CATEGORY_LABELS,
+  COURSE_MODALITY_LABELS,
+  Course,
+  CourseCategory,
+  CourseModule,
+  Enrollment,
+  getCourseEffectiveStatus,
+  isSafeAssetUrl,
+} from '../types/academic';
+import {
+  CourseRegistration,
+  REGISTRATION_STATUS_LABELS,
+  formatBRLFromCents,
+  getCourseEnrollmentFeeCents,
+} from '../types/finance';
 import { AppRoute } from '../components/Navbar';
 
-type FilterType = 'todos' | 'formacao_completa' | 'curso_livre';
+type FilterType = 'todos' | CourseCategory;
 
 export function CursosPage({ onNavigate }: { onNavigate: (route: AppRoute) => void }) {
   const { user, profile, emailUnverified } = useAuth();
@@ -22,6 +39,8 @@ export function CursosPage({ onNavigate }: { onNavigate: (route: AppRoute) => vo
   const [expandedId, setExpandedId] = useState<string | null>('formacao-teologica-completa');
   const [modulesCache, setModulesCache] = useState<Record<string, CourseModule[]>>({});
   const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
+  const [registrations, setRegistrations] = useState<CourseRegistration[]>([]);
+  const [checkoutCourse, setCheckoutCourse] = useState<Course | null>(null);
   const [enrollingId, setEnrollingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -31,10 +50,15 @@ export function CursosPage({ onNavigate }: { onNavigate: (route: AppRoute) => vo
       setLoading(true);
       try {
         const list = await fetchPublishedCourses();
-        if (active && list.length > 0) {
-          setDbCourses(list);
+        const visible = list.filter((c) => getCourseEffectiveStatus(c) === 'publicado');
+        if (active && visible.length > 0) {
+          setDbCourses(visible);
           setUsingDb(true);
+          setExpandedId((prev) =>
+            prev && visible.some((c) => c.id === prev) ? prev : visible[0].id
+          );
         } else if (active) {
+          setDbCourses([]);
           setUsingDb(false);
         }
       } catch {
@@ -49,23 +73,23 @@ export function CursosPage({ onNavigate }: { onNavigate: (route: AppRoute) => vo
     };
   }, []);
 
-  useEffect(() => {
+  async function refreshStudentState() {
     if (!user) {
       setEnrollments([]);
+      setRegistrations([]);
       return;
     }
-    let active = true;
-    fetchStudentEnrollments(user.uid)
-      .then((list) => {
-        if (active) setEnrollments(list);
-      })
-      .catch(() => {
-        if (active) setEnrollments([]);
-      });
-    return () => {
-      active = false;
-    };
-  }, [user]);
+    const [enr, regs] = await Promise.all([
+      fetchStudentEnrollments(user.uid).catch(() => []),
+      fetchStudentRegistrations(user.uid).catch(() => []),
+    ]);
+    setEnrollments(enr);
+    setRegistrations(regs);
+  }
+
+  useEffect(() => {
+    refreshStudentState();
+  }, [user?.uid]);
 
   useEffect(() => {
     if (!usingDb || !expandedId || modulesCache[expandedId]) return;
@@ -85,7 +109,10 @@ export function CursosPage({ onNavigate }: { onNavigate: (route: AppRoute) => vo
   const displayedCourses: Course[] = usingDb ? dbCourses : OFFICIAL_CURRICULUM;
   const filtered = displayedCourses.filter((c) => filter === 'todos' || c.category === filter);
 
-  const enrolledIds = new Set(enrollments.map((e) => e.courseId));
+  const activeEnrolledIds = new Set(
+    enrollments.filter((e) => e.status === 'ativa').map((e) => e.courseId)
+  );
+  const registrationByCourseId = new Map(registrations.map((r) => [r.courseId, r]));
 
   async function handleEnroll(course: Course) {
     setFeedback(null);
@@ -105,6 +132,11 @@ export function CursosPage({ onNavigate }: { onNavigate: (route: AppRoute) => vo
         type: 'err',
         text: 'O catálogo oficial ainda precisa ser publicado pelo administrador no Painel Administrativo para liberar matrículas no banco de dados.',
       });
+      return;
+    }
+    const feeCents = getCourseEnrollmentFeeCents(course);
+    if (feeCents > 0) {
+      setCheckoutCourse(course);
       return;
     }
     setEnrollingId(course.id);
@@ -148,25 +180,27 @@ export function CursosPage({ onNavigate }: { onNavigate: (route: AppRoute) => vo
             Cursos disponíveis
           </h1>
           <p className="text-sm sm:text-base text-white/80 max-w-2xl leading-relaxed">
-            Todos os cursos são gratuitos e estruturados com módulos, avaliações, trabalhos e
-            certificação digital.
+            Cursos estruturados com módulos, avaliações, trabalhos e certificação digital.
+            Confira em cada curso se há isenção integral ou taxa de inscrição (padrão R$ 50,00 via PIX ou cupom).
           </p>
         </div>
       </section>
 
       <div className="max-w-7xl mx-auto px-6 py-12">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-8 border-b border-line">
-          <div className="inline-flex items-center gap-1 p-1 bg-white border border-line w-fit">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-white border border-line w-fit">
             {[
               { id: 'todos' as FilterType, label: 'Todos os cursos' },
               { id: 'formacao_completa' as FilterType, label: 'Formação Completa' },
               { id: 'curso_livre' as FilterType, label: 'Cursos Livres' },
+              { id: 'capacitacao' as FilterType, label: 'Capacitação' },
+              { id: 'extensao' as FilterType, label: 'Extensão' },
             ].map((tab) => (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setFilter(tab.id)}
-                className={`px-4 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   filter === tab.id
                     ? 'bg-navy-900 text-white'
                     : 'text-ink-muted hover:text-navy-900'
@@ -202,35 +236,55 @@ export function CursosPage({ onNavigate }: { onNavigate: (route: AppRoute) => vo
           <div className="mt-8 space-y-5">
             {filtered.map((course) => {
               const isOpen = expandedId === course.id;
-              const isEnrolled = enrolledIds.has(course.id);
+              const isEnrolled = activeEnrolledIds.has(course.id);
+              const existingReg = registrationByCourseId.get(course.id) || null;
+              const feeCents = getCourseEnrollmentFeeCents(course);
               const mods = getModulesFor(course);
 
               return (
-                <article key={course.id} className="bg-white border border-line">
+                <article key={course.id} className="bg-white border border-line overflow-hidden">
                   <div className="p-6 lg:p-8 flex flex-col lg:flex-row lg:items-start justify-between gap-6">
-                    <div className="max-w-3xl">
-                      <p className="text-xs text-gold-700 font-medium mb-1.5 tabular-nums">
-                        {course.category === 'formacao_completa'
-                          ? 'Formação Teológica Completa'
-                          : 'Curso Livre'}
-                        {' · '}
-                        {course.durationMonths} meses
-                        {' · '}
-                        {course.workloadHours} horas
-                        {' · '}
-                        {course.issuerType === 'parceiro' && course.partnerInstitution
-                          ? `Parceiro: ${course.partnerInstitution}`
-                          : 'Certificado próprio COMBAVE'}
-                      </p>
-                      <h2 className="font-display text-2xl font-semibold text-navy-900 mb-3">
-                        {course.title}
-                      </h2>
-                      <p className="text-sm sm:text-base text-ink-muted leading-relaxed">
-                        {course.summary}
-                      </p>
+                    <div className="flex flex-col sm:flex-row gap-5 max-w-3xl flex-1">
+                      {isSafeAssetUrl(course.coverImageUrl) && (
+                        <img
+                          src={course.coverImageUrl}
+                          alt={`Capa do curso ${course.title}`}
+                          className="w-full sm:w-44 h-36 sm:h-32 object-cover border border-line shrink-0 bg-canvas"
+                          loading="lazy"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-xs text-gold-700 font-medium mb-1.5 tabular-nums">
+                          {COURSE_CATEGORY_LABELS[course.category] || 'Curso'}
+                          {' · '}
+                          {COURSE_MODALITY_LABELS[course.modality || 'online']}
+                          {' · '}
+                          {feeCents > 0
+                            ? `Taxa: ${formatBRLFromCents(feeCents)}`
+                            : 'Gratuito / Isento'}
+                          {' · '}
+                          {course.durationMonths} meses
+                          {' · '}
+                          {course.workloadHours} horas
+                        </p>
+                        <h2 className="font-display text-2xl font-semibold text-navy-900 mb-3">
+                          {course.title}
+                        </h2>
+                        <p className="text-sm sm:text-base text-ink-muted leading-relaxed">
+                          {course.summary}
+                        </p>
+                        <p className="text-xs text-ink-subtle mt-3 tabular-nums">
+                          {course.issuerType === 'parceiro' && course.partnerInstitution
+                            ? `Certificação em parceria: ${course.partnerInstitution}`
+                            : 'Certificado próprio COMBAVE'}
+                          {course.professorName ? ` · Coordenação: ${course.professorName}` : ''}
+                          {' · '}
+                          Aprovação: média {(course.minPassingGrade ?? 7).toFixed(1).replace('.', ',')} (Prova {course.examWeight ?? 60}% / Trabalho {course.assignmentWeight ?? 40}%)
+                        </p>
+                      </div>
                     </div>
 
-                    <div className="flex flex-wrap lg:flex-col items-stretch gap-2.5 shrink-0 lg:min-w-48">
+                    <div className="flex flex-wrap lg:flex-col items-stretch gap-2.5 shrink-0 lg:min-w-52">
                       {isEnrolled ? (
                         <button
                           type="button"
@@ -240,6 +294,14 @@ export function CursosPage({ onNavigate }: { onNavigate: (route: AppRoute) => vo
                           <CheckCircle2 className="w-4 h-4 text-gold-700" />
                           Matriculado
                         </button>
+                      ) : existingReg && existingReg.status !== 'cancelled' && existingReg.status !== 'rejected' ? (
+                        <button
+                          type="button"
+                          onClick={() => setCheckoutCourse(course)}
+                          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-gold-100 text-navy-900 border border-gold-500 text-xs font-semibold cursor-pointer"
+                        >
+                          {REGISTRATION_STATUS_LABELS[existingReg.status]}
+                        </button>
                       ) : (
                         <button
                           type="button"
@@ -247,7 +309,11 @@ export function CursosPage({ onNavigate }: { onNavigate: (route: AppRoute) => vo
                           onClick={() => handleEnroll(course)}
                           className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-navy-900 text-white text-sm font-medium hover:bg-navy-800 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
                         >
-                          {enrollingId === course.id ? 'Matriculando...' : 'Matricular-se'}
+                          {enrollingId === course.id
+                            ? 'Matriculando...'
+                            : feeCents > 0
+                              ? `Inscrever-se · ${formatBRLFromCents(feeCents)}`
+                              : 'Matricular-se'}
                         </button>
                       )}
 
@@ -304,6 +370,15 @@ export function CursosPage({ onNavigate }: { onNavigate: (route: AppRoute) => vo
           </div>
         )}
       </div>
+
+      {checkoutCourse && (
+        <CourseCheckoutModal
+          course={checkoutCourse}
+          existingRegistration={registrationByCourseId.get(checkoutCourse.id) || null}
+          onClose={() => setCheckoutCourse(null)}
+          onUpdated={refreshStudentState}
+        />
+      )}
     </div>
   );
 }

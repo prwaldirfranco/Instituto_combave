@@ -86,6 +86,7 @@ export function ProfessorDashboard({ onNavigate }: { onNavigate: (route: AppRout
   }, [user?.uid]);
 
   const enrollment = enrollments.find((e) => e.id === selectedEnrollmentId);
+  const selectedCourse = courses.find((c) => c.id === enrollment?.courseId);
 
   useEffect(() => {
     if (!enrollment) {
@@ -109,6 +110,13 @@ export function ProfessorDashboard({ onNavigate }: { onNavigate: (route: AppRout
     const mod = modulesList.find((m) => m.id === moduleId);
     setMsg(null);
     try {
+      const criteria = selectedCourse
+        ? {
+            examWeight: selectedCourse.examWeight,
+            assignmentWeight: selectedCourse.assignmentWeight,
+            minPassingGrade: selectedCourse.minPassingGrade,
+          }
+        : undefined;
       await recordModuleGrade({
         studentId: enrollment.studentId,
         studentName: enrollment.studentName,
@@ -119,8 +127,9 @@ export function ProfessorDashboard({ onNavigate }: { onNavigate: (route: AppRout
         assignmentScore: assignNum,
         recoveryScore: recNum,
         note: 'Lançamento docente',
+        criteria,
       });
-      const res = calculateModuleAverage(examNum, assignNum, recNum);
+      const res = calculateModuleAverage(examNum, assignNum, recNum, criteria);
       setExamScore('');
       setAssignmentScore('');
       setRecoveryScore('');
@@ -305,7 +314,10 @@ export function ProfessorDashboard({ onNavigate }: { onNavigate: (route: AppRout
                   className="bg-white border border-line p-6 space-y-4"
                 >
                   <h2 className="font-display text-xl font-semibold text-navy-900">
-                    Lançamento de notas e recuperação (Prova 60% · Trabalho 40%)
+                    Lançamento de notas e recuperação
+                    {selectedCourse
+                      ? ` (Prova ${selectedCourse.examWeight ?? 60}% · Trabalho ${selectedCourse.assignmentWeight ?? 40}% · Média mín. ${(selectedCourse.minPassingGrade ?? 7).toFixed(1).replace('.', ',')})`
+                      : ' (conforme critérios do curso)'}
                   </h2>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <select

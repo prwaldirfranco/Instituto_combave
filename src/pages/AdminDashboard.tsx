@@ -4,27 +4,25 @@ import {
   BookOpen,
   ClipboardCheck,
   ClipboardList,
+  CreditCard,
   Database,
   FileText,
   Library,
   LogOut,
   Megaphone,
-  Trash2,
   Users,
   Video,
 } from 'lucide-react';
 import { CourseContentEditor } from '../components/academic/CourseContentEditor';
+import { CourseManagerPanel } from '../components/academic/CourseManagerPanel';
 import { ExamEditorAndGrader } from '../components/academic/ExamEditorAndGrader';
 import { SubmissionsReviewPanel } from '../components/academic/SubmissionsReviewPanel';
+import { AdminFinancePanel } from '../components/finance/AdminFinancePanel';
 import { LibraryManagerPanel } from '../components/library/LibraryManagerPanel';
 import { AppRoute } from '../components/Navbar';
 import { useAuth } from '../context/AuthContext';
 import {
-  assignCourseProfessor,
   createAnnouncement,
-  createCourse,
-  createModule,
-  deleteCourse,
   enrollInCourse,
   fetchAllAnnouncements,
   fetchAllCertificates,
@@ -35,8 +33,8 @@ import {
   fetchCourseModules,
   issueCertificate,
   recordModuleGrade,
+  revokeCertificate,
   seedOfficialCatalog,
-  toggleCoursePublished,
   updateUserRoleOrStatus,
 } from '../lib/firestoreService';
 import {
@@ -44,7 +42,6 @@ import {
   AnnouncementAudience,
   CertificateRecord,
   Course,
-  CourseCategory,
   CourseModule,
   Enrollment,
   GradeRecord,
@@ -58,6 +55,7 @@ import {
 type AdminTab =
   | 'resumo'
   | 'cursos'
+  | 'financeiro'
   | 'conteudo'
   | 'provas'
   | 'trabalhos'
@@ -81,23 +79,6 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (route: AppRoute) =
   const [certificates, setCertificates] = useState<CertificateRecord[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [modulesList, setModulesList] = useState<CourseModule[]>([]);
-
-  // Course creation state
-  const [cTitle, setCTitle] = useState('');
-  const [cCategory, setCCategory] = useState<CourseCategory>('curso_livre');
-  const [cDuration, setCDuration] = useState(3);
-  const [cWorkload, setCWorkload] = useState(60);
-  const [cSummary, setCSummary] = useState('');
-  const [cIssuerType, setCIssuerType] = useState<IssuerType>('proprio');
-  const [cPartner, setCPartner] = useState('');
-
-  // Module creation state
-  const [mCourseId, setMCourseId] = useState('');
-  const [mOrder, setMOrder] = useState(1);
-  const [mTitle, setMTitle] = useState('');
-  const [mDesc, setMDesc] = useState('');
-  const [mHours, setMHours] = useState(20);
-  const [mReleaseDate, setMReleaseDate] = useState('');
 
   // Grade entry state
   const [gEnrollmentId, setGEnrollmentId] = useState('');
@@ -140,7 +121,6 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (route: AppRoute) =
       setGrades(g);
       setCertificates(cert);
       setAnnouncements(ann);
-      if (c.length > 0 && !mCourseId) setMCourseId(c[0].id);
       if (c.length > 0 && !certCourseId) setCertCourseId(c[0].id);
     } catch {
       setFeedback({
@@ -179,7 +159,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (route: AppRoute) =
     };
   }, [selectedEnrollment?.courseId]);
 
-  const professorCandidates = users.filter((u) => u.role === 'professor' || u.role === 'admin');
+  const selectedGradeCourse = courses.find((c) => c.id === selectedEnrollment?.courseId);
 
   async function handleSeedCatalog() {
     setBusy(true);
@@ -198,63 +178,6 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (route: AppRoute) =
     }
   }
 
-  async function handleCreateCourse(e: React.FormEvent) {
-    e.preventDefault();
-    if (cTitle.trim().length < 3 || cSummary.trim().length < 10) {
-      setFeedback({ type: 'err', text: 'Preencha título e resumo (mín. 10 caracteres).' });
-      return;
-    }
-    setBusy(true);
-    setFeedback(null);
-    try {
-      await createCourse({
-        title: cTitle,
-        category: cCategory,
-        summary: cSummary,
-        durationMonths: Number(cDuration),
-        workloadHours: Number(cWorkload),
-        issuerType: cIssuerType,
-        partnerInstitution: cPartner,
-        published: true,
-      });
-      setCTitle('');
-      setCSummary('');
-      setCPartner('');
-      setFeedback({ type: 'ok', text: 'Curso cadastrado com sucesso.' });
-      await reloadAll();
-    } catch {
-      setFeedback({ type: 'err', text: 'Não foi possível cadastrar o curso.' });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleCreateModule(e: React.FormEvent) {
-    e.preventDefault();
-    if (!mCourseId || mTitle.trim().length < 3) return;
-    setBusy(true);
-    setFeedback(null);
-    try {
-      await createModule({
-        courseId: mCourseId,
-        order: Number(mOrder),
-        title: mTitle,
-        description: mDesc,
-        workloadHours: Number(mHours),
-        releaseDate: mReleaseDate,
-      });
-      setMTitle('');
-      setMDesc('');
-      setMReleaseDate('');
-      setMOrder((prev) => prev + 1);
-      setFeedback({ type: 'ok', text: 'Módulo adicionado ao curso.' });
-    } catch {
-      setFeedback({ type: 'err', text: 'Não foi possível adicionar o módulo.' });
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleSaveGrade(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedEnrollment || !gModuleId) {
@@ -268,6 +191,13 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (route: AppRoute) =
     setBusy(true);
     setFeedback(null);
     try {
+      const criteria = selectedGradeCourse
+        ? {
+            examWeight: selectedGradeCourse.examWeight,
+            assignmentWeight: selectedGradeCourse.assignmentWeight,
+            minPassingGrade: selectedGradeCourse.minPassingGrade,
+          }
+        : undefined;
       await recordModuleGrade({
         studentId: selectedEnrollment.studentId,
         studentName: selectedEnrollment.studentName,
@@ -278,8 +208,9 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (route: AppRoute) =
         assignmentScore: assignNum,
         recoveryScore: recNum,
         note: 'Lançamento administrativo',
+        criteria,
       });
-      const preview = calculateModuleAverage(examNum, assignNum, recNum);
+      const preview = calculateModuleAverage(examNum, assignNum, recNum, criteria);
       setGExam('');
       setGAssignment('');
       setGRecovery('');
@@ -328,6 +259,23 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (route: AppRoute) =
       await reloadAll();
     } catch {
       setFeedback({ type: 'err', text: 'Erro ao emitir certificado.' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRevokeCertificate(cert: CertificateRecord) {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await revokeCertificate(cert.id, cert.authenticityCode);
+      setFeedback({
+        type: 'ok',
+        text: `Certificado ${cert.authenticityCode} revogado com sucesso. O registro histórico foi preservado.`,
+      });
+      await reloadAll();
+    } catch {
+      setFeedback({ type: 'err', text: 'Não foi possível revogar o certificado.' });
     } finally {
       setBusy(false);
     }
@@ -464,7 +412,8 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (route: AppRoute) =
         <div className="flex flex-wrap gap-1 border-b border-line mb-8">
           {[
             { id: 'resumo' as AdminTab, label: 'Visão geral', icon: Database },
-            { id: 'cursos' as AdminTab, label: 'Cursos e professores', icon: BookOpen },
+            { id: 'cursos' as AdminTab, label: 'Gerenciar Cursos', icon: BookOpen },
+            { id: 'financeiro' as AdminTab, label: 'Pagamentos e Cupons', icon: CreditCard },
             { id: 'conteudo' as AdminTab, label: 'Aulas e materiais', icon: Video },
             { id: 'provas' as AdminTab, label: 'Provas', icon: ClipboardCheck },
             { id: 'trabalhos' as AdminTab, label: 'Trabalhos', icon: FileText },
@@ -529,275 +478,26 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (route: AppRoute) =
                   </h2>
                   <ul className="space-y-2 text-xs text-ink-muted leading-relaxed">
                     <li>Gabaritos de provas isolados em <code className="font-mono">questionKeys</code> (invisíveis a alunos).</li>
-                    <li>Professores acessam apenas cursos explicitamente atribuídos em "Cursos e professores".</li>
+                    <li>Professores acessam apenas cursos explicitamente atribuídos em "Gerenciar Cursos".</li>
                     <li>Reenvio de trabalho só permitido quando devolvido para ajustes.</li>
-                    <li>Cálculo 60% prova / 40% trabalho + recuperação com histórico auditável.</li>
+                    <li>Média e nota mínima configuráveis por curso (padrão 60% prova / 40% trabalho, média 7,0).</li>
                   </ul>
                 </div>
               </div>
             )}
 
             {tab === 'cursos' && (
-              <div className="space-y-8">
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  <form onSubmit={handleCreateCourse} className="bg-white border border-line p-6 space-y-4">
-                    <h2 className="font-display text-xl font-semibold text-navy-900">
-                      Cadastrar novo curso / disciplina
-                    </h2>
-                    <div>
-                      <label className="block text-xs font-semibold text-navy-900 mb-1">Título</label>
-                      <input
-                        type="text"
-                        required
-                        value={cTitle}
-                        onChange={(e) => setCTitle(e.target.value)}
-                        className="w-full px-3 py-2 border border-line-strong text-sm"
-                      />
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-navy-900 mb-1">Tipo</label>
-                        <select
-                          value={cCategory}
-                          onChange={(e) => setCCategory(e.target.value as CourseCategory)}
-                          className="w-full px-3 py-2 border border-line-strong text-sm bg-white"
-                        >
-                          <option value="curso_livre">Curso Livre</option>
-                          <option value="formacao_completa">Formação Completa</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-navy-900 mb-1">Meses</label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={48}
-                          value={cDuration}
-                          onChange={(e) => setCDuration(Number(e.target.value))}
-                          className="w-full px-3 py-2 border border-line-strong text-sm tabular-nums"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-navy-900 mb-1">Horas</label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={2000}
-                          value={cWorkload}
-                          onChange={(e) => setCWorkload(Number(e.target.value))}
-                          className="w-full px-3 py-2 border border-line-strong text-sm tabular-nums"
-                        />
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-navy-900 mb-1">Origem do certificado</label>
-                        <select
-                          value={cIssuerType}
-                          onChange={(e) => setCIssuerType(e.target.value as IssuerType)}
-                          className="w-full px-3 py-2 border border-line-strong text-sm bg-white"
-                        >
-                          <option value="proprio">Próprio (COMBAVE)</option>
-                          <option value="parceiro">Instituição parceira</option>
-                        </select>
-                      </div>
-                      {cIssuerType === 'parceiro' && (
-                        <div>
-                          <label className="block text-xs font-semibold text-navy-900 mb-1">Instituição parceira</label>
-                          <input
-                            type="text"
-                            value={cPartner}
-                            onChange={(e) => setCPartner(e.target.value)}
-                            className="w-full px-3 py-2 border border-line-strong text-sm"
-                          />
-                        </div>
-                      )}
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-navy-900 mb-1">Ementa resumida</label>
-                      <textarea
-                        rows={3}
-                        required
-                        value={cSummary}
-                        onChange={(e) => setCSummary(e.target.value)}
-                        className="w-full px-3 py-2 border border-line-strong text-sm"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="px-5 py-2.5 bg-navy-900 text-white text-sm font-medium hover:bg-navy-800 cursor-pointer"
-                    >
-                      Salvar curso
-                    </button>
-                  </form>
+              <CourseManagerPanel
+                courses={courses}
+                users={users}
+                enrollments={enrollments}
+                certificates={certificates}
+                onReloadAll={reloadAll}
+              />
+            )}
 
-                  <form onSubmit={handleCreateModule} className="bg-white border border-line p-6 space-y-4">
-                    <h2 className="font-display text-xl font-semibold text-navy-900">
-                      Adicionar módulo
-                    </h2>
-                    <div>
-                      <label className="block text-xs font-semibold text-navy-900 mb-1">Curso</label>
-                      <select
-                        value={mCourseId}
-                        onChange={(e) => setMCourseId(e.target.value)}
-                        className="w-full px-3 py-2 border border-line-strong text-sm bg-white"
-                      >
-                        {courses.length === 0 && <option value="">Cadastre ou publique cursos</option>}
-                        {courses.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.title}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="grid grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-navy-900 mb-1">Ordem</label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={100}
-                          value={mOrder}
-                          onChange={(e) => setMOrder(Number(e.target.value))}
-                          className="w-full px-3 py-2 border border-line-strong text-sm tabular-nums"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-navy-900 mb-1">Horas</label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={500}
-                          value={mHours}
-                          onChange={(e) => setMHours(Number(e.target.value))}
-                          className="w-full px-3 py-2 border border-line-strong text-sm tabular-nums"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-navy-900 mb-1">Liberação</label>
-                        <input
-                          type="date"
-                          value={mReleaseDate}
-                          onChange={(e) => setMReleaseDate(e.target.value)}
-                          className="w-full px-2 py-2 border border-line-strong text-xs"
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-navy-900 mb-1">Título do módulo</label>
-                      <input
-                        type="text"
-                        required
-                        value={mTitle}
-                        onChange={(e) => setMTitle(e.target.value)}
-                        className="w-full px-3 py-2 border border-line-strong text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-navy-900 mb-1">Descrição</label>
-                      <textarea
-                        rows={2}
-                        value={mDesc}
-                        onChange={(e) => setMDesc(e.target.value)}
-                        className="w-full px-3 py-2 border border-line-strong text-sm"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={busy || !mCourseId}
-                      className="px-5 py-2.5 bg-navy-900 text-white text-sm font-medium hover:bg-navy-800 disabled:opacity-50 cursor-pointer"
-                    >
-                      Adicionar módulo
-                    </button>
-                  </form>
-                </div>
-
-                <div className="bg-white border border-line overflow-x-auto">
-                  <table className="w-full text-sm text-left">
-                    <thead className="bg-canvas border-b border-line text-xs text-ink-subtle">
-                      <tr>
-                        <th className="py-3 px-4 font-semibold">Curso</th>
-                        <th className="py-3 px-4 font-semibold">Professor responsável</th>
-                        <th className="py-3 px-4 font-semibold">Duração</th>
-                        <th className="py-3 px-4 font-semibold">Status</th>
-                        <th className="py-3 px-4 font-semibold text-right">Ações</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-line">
-                      {courses.length === 0 ? (
-                        <tr>
-                          <td colSpan={5} className="py-8 px-4 text-center text-ink-muted">
-                            Nenhum curso no banco ainda. Use "Visão geral" para publicar o catálogo oficial.
-                          </td>
-                        </tr>
-                      ) : (
-                        courses.map((c) => (
-                          <tr key={c.id}>
-                            <td className="py-3 px-4 font-medium text-navy-900">{c.title}</td>
-                            <td className="py-3 px-4">
-                              <select
-                                value={c.professorId || ''}
-                                onChange={async (e) => {
-                                  const uid = e.target.value;
-                                  const selectedProf = professorCandidates.find((p) => p.uid === uid);
-                                  await assignCourseProfessor(
-                                    c.id,
-                                    uid,
-                                    selectedProf?.displayName || ''
-                                  );
-                                  setFeedback({
-                                    type: 'ok',
-                                    text: `Professor responsável atualizado para "${c.title}".`,
-                                  });
-                                  await reloadAll();
-                                }}
-                                className="px-2 py-1 border border-line-strong text-xs bg-white max-w-52"
-                              >
-                                <option value="">Não atribuído</option>
-                                {professorCandidates.map((p) => (
-                                  <option key={p.uid} value={p.uid}>
-                                    {p.displayName} ({p.role})
-                                  </option>
-                                ))}
-                              </select>
-                            </td>
-                            <td className="py-3 px-4 text-xs tabular-nums">
-                              {c.durationMonths}m · {c.workloadHours}h
-                            </td>
-                            <td className="py-3 px-4 text-xs font-medium">
-                              {c.published ? 'Publicado' : 'Rascunho'}
-                            </td>
-                            <td className="py-3 px-4 text-right space-x-3 whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await toggleCoursePublished(c.id, !c.published);
-                                  await reloadAll();
-                                }}
-                                className="text-xs font-medium text-navy-900 hover:text-gold-700 cursor-pointer"
-                              >
-                                {c.published ? 'Ocultar' : 'Publicar'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await deleteCourse(c.id);
-                                  await reloadAll();
-                                }}
-                                className="inline-flex items-center text-xs text-red-700 hover:text-red-900 cursor-pointer"
-                                aria-label={`Excluir ${c.title}`}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+            {tab === 'financeiro' && (
+              <AdminFinancePanel courses={courses} onReloadParent={reloadAll} />
             )}
 
             {tab === 'conteudo' && <CourseContentEditor courses={courses} />}
@@ -920,7 +620,10 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (route: AppRoute) =
               <div className="space-y-6">
                 <form onSubmit={handleSaveGrade} className="bg-white border border-line p-6 space-y-4">
                   <h2 className="font-display text-xl font-semibold text-navy-900">
-                    Registrar nota e recuperação (Prova 60% · Trabalho 40%)
+                    Registrar nota e recuperação
+                    {selectedGradeCourse
+                      ? ` (Prova ${selectedGradeCourse.examWeight ?? 60}% · Trabalho ${selectedGradeCourse.assignmentWeight ?? 40}% · Média mín. ${(selectedGradeCourse.minPassingGrade ?? 7).toFixed(1).replace('.', ',')})`
+                      : ' (conforme critérios do curso)'}
                   </h2>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <select
@@ -1134,12 +837,14 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (route: AppRoute) =
                         <th className="py-3 px-4 font-semibold">Aluno</th>
                         <th className="py-3 px-4 font-semibold">Curso</th>
                         <th className="py-3 px-4 font-semibold">Origem</th>
+                        <th className="py-3 px-4 font-semibold">Situação</th>
+                        <th className="py-3 px-4 font-semibold">Ação</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line">
                       {certificates.length === 0 ? (
                         <tr>
-                          <td colSpan={4} className="py-8 px-4 text-center text-ink-muted">
+                          <td colSpan={6} className="py-8 px-4 text-center text-ink-muted">
                             Nenhum certificado emitido ainda.
                           </td>
                         </tr>
@@ -1155,6 +860,31 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (route: AppRoute) =
                               {cert.issuerType === 'parceiro'
                                 ? `Parceiro (${cert.partnerInstitution || 'Conveniada'})`
                                 : 'Próprio COMBAVE'}
+                            </td>
+                            <td className="py-3 px-4 text-xs">
+                              <span
+                                className={
+                                  cert.status === 'revogado'
+                                    ? 'text-red-800 font-medium'
+                                    : 'text-navy-900 font-medium'
+                                }
+                              >
+                                {cert.status === 'revogado' ? 'Revogado' : 'Emitido'}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 text-xs">
+                              {cert.status === 'revogado' ? (
+                                <span className="text-ink-subtle">—</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleRevokeCertificate(cert)}
+                                  className="text-red-700 hover:text-red-900 font-medium disabled:opacity-50 cursor-pointer"
+                                >
+                                  Revogar
+                                </button>
+                              )}
                             </td>
                           </tr>
                         ))

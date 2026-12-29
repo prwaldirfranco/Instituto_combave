@@ -2,7 +2,13 @@ import { Timestamp } from 'firebase/firestore';
 
 export type UserRole = 'admin' | 'professor' | 'aluno';
 export type UserStatus = 'ativo' | 'inativo';
-export type CourseCategory = 'formacao_completa' | 'curso_livre';
+export type CourseCategory =
+  | 'formacao_completa'
+  | 'curso_livre'
+  | 'capacitacao'
+  | 'extensao';
+export type CourseModality = 'online' | 'presencial' | 'hibrido';
+export type CourseStatus = 'rascunho' | 'publicado' | 'arquivado';
 export type IssuerType = 'proprio' | 'parceiro';
 export type EnrollmentStatus = 'ativa' | 'concluida' | 'trancada';
 export type GradeStatus = 'pendente' | 'em_recuperacao' | 'aprovado' | 'reprovado';
@@ -31,8 +37,13 @@ export interface Course {
   slug: string;
   category: CourseCategory;
   summary: string;
+  coverImageUrl?: string;
   durationMonths: number;
   workloadHours: number;
+  modality?: CourseModality;
+  isFree?: boolean;
+  priceLabel?: string;
+  enrollmentFeeCents?: number;
   minPassingGrade: number;
   examWeight: number;
   assignmentWeight: number;
@@ -40,10 +51,131 @@ export interface Course {
   professorName?: string;
   issuerType: IssuerType;
   partnerInstitution?: string;
+  status?: CourseStatus;
   published: boolean;
   order: number;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
+}
+
+export const COURSE_CATEGORY_LABELS: Record<CourseCategory, string> = {
+  formacao_completa: 'Formação Completa',
+  curso_livre: 'Curso Livre',
+  capacitacao: 'Capacitação',
+  extensao: 'Extensão',
+};
+
+export const COURSE_MODALITY_LABELS: Record<CourseModality, string> = {
+  online: 'Online',
+  presencial: 'Presencial',
+  hibrido: 'Híbrido',
+};
+
+export const COURSE_STATUS_LABELS: Record<CourseStatus, string> = {
+  publicado: 'Publicado',
+  rascunho: 'Rascunho',
+  arquivado: 'Arquivado',
+};
+
+export function getCourseEffectiveStatus(course: Pick<Course, 'status' | 'published'>): CourseStatus {
+  if (course.status === 'arquivado') return 'arquivado';
+  if (course.status === 'rascunho') return 'rascunho';
+  if (course.status === 'publicado') return 'publicado';
+  return course.published ? 'publicado' : 'rascunho';
+}
+
+export function isSafeAssetUrl(rawUrl?: string): boolean {
+  if (!rawUrl || !rawUrl.trim()) return false;
+  const trimmed = rawUrl.trim();
+  if (trimmed.startsWith('/src/assets/')) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function isSafeHttpsUrl(rawUrl?: string): boolean {
+  if (!rawUrl || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export const MATERIAL_TITLE_MIN_LENGTH = 3;
+export const MATERIAL_TITLE_MAX_LENGTH = 160;
+export const MATERIAL_URL_MAX_LENGTH = 600;
+
+export const MATERIAL_TYPE_LABELS: Record<MaterialType, string> = {
+  apostila_pdf: 'Apostila em PDF',
+  leitura_obrigatoria: 'Leitura obrigatória',
+  complementar: 'Material complementar',
+};
+
+export function validateMaterialInput(input: {
+  title: string;
+  fileUrl: string;
+}): { valid: boolean; cleanTitle: string; cleanUrl: string; error?: string } {
+  const cleanTitle = input.title.trim();
+  const cleanUrl = input.fileUrl.trim();
+
+  if (cleanTitle.length < MATERIAL_TITLE_MIN_LENGTH) {
+    return {
+      valid: false,
+      cleanTitle,
+      cleanUrl,
+      error: `O título do material deve ter pelo menos ${MATERIAL_TITLE_MIN_LENGTH} caracteres.`,
+    };
+  }
+  if (cleanTitle.length > MATERIAL_TITLE_MAX_LENGTH) {
+    return {
+      valid: false,
+      cleanTitle,
+      cleanUrl,
+      error: `O título do material deve ter no máximo ${MATERIAL_TITLE_MAX_LENGTH} caracteres.`,
+    };
+  }
+  if (!cleanUrl) {
+    return {
+      valid: false,
+      cleanTitle,
+      cleanUrl,
+      error: 'Informe o link HTTPS do material ou envie um arquivo válido.',
+    };
+  }
+  if (cleanUrl.length > MATERIAL_URL_MAX_LENGTH) {
+    return {
+      valid: false,
+      cleanTitle,
+      cleanUrl,
+      error: `O link do material excede o limite máximo de ${MATERIAL_URL_MAX_LENGTH} caracteres (${cleanUrl.length} caracteres informados). Utilize um link HTTPS mais curto sem truncamento.`,
+    };
+  }
+  if (!isSafeHttpsUrl(cleanUrl)) {
+    return {
+      valid: false,
+      cleanTitle,
+      cleanUrl,
+      error: 'Informe um link externo seguro iniciando com https:// (ex.: Google Drive ou OneDrive).',
+    };
+  }
+
+  return { valid: true, cleanTitle, cleanUrl };
+}
+
+export function makeExamAttemptId(
+  studentId: string,
+  examId: string,
+  attemptNumber: number
+): string {
+  const safeStudent = studentId.trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeExam = examId.trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeNum = Math.max(1, Math.min(10, Math.round(attemptNumber)));
+  return `${safeStudent}_${safeExam}_${safeNum}`;
 }
 
 export interface CourseModule {
@@ -64,8 +196,10 @@ export interface Lesson {
   courseId: string;
   moduleId: string;
   order: number;
+  discipline?: string;
   title: string;
   contentSummary?: string;
+  contentText?: string;
   videoUrl?: string;
   durationMinutes: number;
   releaseDate?: string;
@@ -92,9 +226,15 @@ export interface Enrollment {
   courseId: string;
   courseTitle: string;
   status: EnrollmentStatus;
+  /** Progresso declarado pelo aluno ao marcar aulas concluídas (estudo pessoal) */
   progressPercent: number;
+  selfDeclaredProgressPercent?: number;
   completedModuleIds: string[];
   completedLessonIds?: string[];
+  /** Conclusão acadêmica validada por professor/admin com base em módulos aprovados */
+  validatedProgressPercent?: number;
+  validatedCompletedModuleIds?: string[];
+  academicCompletionStatus?: 'em_andamento' | 'concluido_validado';
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -263,26 +403,54 @@ export function isReleasedYet(releaseDate?: string): boolean {
   return releaseDate.trim() <= today;
 }
 
+export interface ApprovalCriteria {
+  examWeight?: number;
+  assignmentWeight?: number;
+  minPassingGrade?: number;
+}
+
 export function calculateModuleAverage(
   examScore: number | undefined,
   assignmentScore: number | undefined,
-  recoveryScore?: number | undefined
+  recoveryScore?: number | undefined,
+  criteria?: ApprovalCriteria
 ): {
   baseAverage: number | null;
   finalAverage: number | null;
   status: GradeStatus;
 } {
+  const examWeightPct =
+    typeof criteria?.examWeight === 'number' && !Number.isNaN(criteria.examWeight)
+      ? Math.max(0, Math.min(100, criteria.examWeight))
+      : 60;
+  const assignmentWeightPct =
+    typeof criteria?.assignmentWeight === 'number' && !Number.isNaN(criteria.assignmentWeight)
+      ? Math.max(0, Math.min(100, criteria.assignmentWeight))
+      : 40;
+  const totalWeight = examWeightPct + assignmentWeightPct || 100;
+  const minGrade =
+    typeof criteria?.minPassingGrade === 'number' && !Number.isNaN(criteria.minPassingGrade)
+      ? Math.max(0, Math.min(10, criteria.minPassingGrade))
+      : 7.0;
+
   const hasExam = typeof examScore === 'number' && !Number.isNaN(examScore);
   const hasAssignment = typeof assignmentScore === 'number' && !Number.isNaN(assignmentScore);
   const hasRecovery = typeof recoveryScore === 'number' && !Number.isNaN(recoveryScore);
 
-  if (!hasExam || !hasAssignment) {
+  if (examWeightPct > 0 && !hasExam) {
+    return { baseAverage: null, finalAverage: null, status: 'pendente' };
+  }
+  if (assignmentWeightPct > 0 && !hasAssignment) {
     return { baseAverage: null, finalAverage: null, status: 'pendente' };
   }
 
-  const baseAverage = Math.round((examScore * 0.6 + assignmentScore * 0.4) * 100) / 100;
+  const safeExam = hasExam ? examScore : 0;
+  const safeAssign = hasAssignment ? assignmentScore : 0;
+  const baseAverage =
+    Math.round(((safeExam * examWeightPct + safeAssign * assignmentWeightPct) / totalWeight) * 100) /
+    100;
 
-  if (baseAverage >= 7.0) {
+  if (baseAverage >= minGrade) {
     return { baseAverage, finalAverage: baseAverage, status: 'aprovado' };
   }
 
@@ -291,7 +459,7 @@ export function calculateModuleAverage(
     return {
       baseAverage,
       finalAverage,
-      status: finalAverage >= 7.0 ? 'aprovado' : 'reprovado',
+      status: finalAverage >= minGrade ? 'aprovado' : 'reprovado',
     };
   }
 

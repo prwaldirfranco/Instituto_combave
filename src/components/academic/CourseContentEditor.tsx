@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { BookOpen, FileText, Trash2, Upload, Video } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Edit3, BookOpen, FileText, Trash2, Upload, Video } from 'lucide-react';
 import {
   createAssignment,
   createLesson,
@@ -10,17 +10,28 @@ import {
   fetchCourseAssignments,
   fetchCourseLessons,
   fetchCourseMaterials,
+  updateLesson,
 } from '../../lib/academicService';
+import { extractFriendlyFirestoreMessage } from '../../lib/courseBundleLoader';
 import { fetchCourseModules, updateModuleReleaseDate } from '../../lib/firestoreService';
-import { mapStorageError, uploadCourseMaterialFile } from '../../lib/storageService';
+import {
+  STORAGE_SPARK_ALTERNATIVE_NOTE,
+  mapStorageError,
+  uploadCourseMaterialFile,
+} from '../../lib/storageService';
 import {
   Assignment,
   Course,
   CourseModule,
   Lesson,
+  MATERIAL_TITLE_MIN_LENGTH,
+  MATERIAL_TYPE_LABELS,
+  MATERIAL_URL_MAX_LENGTH,
   Material,
   MaterialType,
   extractYouTubeEmbedUrl,
+  isSafeHttpsUrl,
+  validateMaterialInput,
 } from '../../types/academic';
 
 interface Props {
@@ -41,12 +52,15 @@ export function CourseContentEditor({ courses }: Props) {
   const [modReleaseDate, setModReleaseDate] = useState('');
 
   // Lesson form
+  const [editingLessonId, setEditingLessonId] = useState<string | null>(null);
   const [lOrder, setLOrder] = useState(1);
+  const [lDiscipline, setLDiscipline] = useState('');
   const [lTitle, setLTitle] = useState('');
   const [lDuration, setLDuration] = useState(30);
   const [lVideoUrl, setLVideoUrl] = useState('');
   const [lReleaseDate, setLReleaseDate] = useState('');
   const [lSummary, setLSummary] = useState('');
+  const [lContentText, setLContentText] = useState('');
 
   // Material form
   const [matTitle, setMatTitle] = useState('');
@@ -60,14 +74,29 @@ export function CourseContentEditor({ courses }: Props) {
   const [asgDueDate, setAsgDueDate] = useState('');
   const [asgInstructions, setAsgInstructions] = useState('');
 
+  const loadSeqRef = useRef(0);
+  const [loadingContent, setLoadingContent] = useState(false);
+
   useEffect(() => {
     if (!selectedCourseId && courses.length > 0) {
       setSelectedCourseId(courses[0].id);
     }
   }, [courses, selectedCourseId]);
 
-  async function loadCourseContent(courseId: string) {
-    if (!courseId) return;
+  async function loadCourseContent(courseId: string, preferredModuleId?: string) {
+    const reqId = ++loadSeqRef.current;
+    if (!courseId) {
+      setModules([]);
+      setLessons([]);
+      setMaterials([]);
+      setAssignments([]);
+      setSelectedModuleId('');
+      setModReleaseDate('');
+      setLoadingContent(false);
+      return;
+    }
+
+    setLoadingContent(true);
     try {
       const [mods, les, mats, asgs] = await Promise.all([
         fetchCourseModules(courseId),
@@ -75,21 +104,49 @@ export function CourseContentEditor({ courses }: Props) {
         fetchCourseMaterials(courseId),
         fetchCourseAssignments(courseId),
       ]);
+      if (reqId !== loadSeqRef.current) return;
+
       setModules(mods);
       setLessons(les);
       setMaterials(mats);
       setAssignments(asgs);
       if (mods.length > 0) {
-        const keepMod = mods.find((m) => m.id === selectedModuleId) || mods[0];
+        const keepMod =
+          (preferredModuleId && mods.find((m) => m.id === preferredModuleId)) ||
+          mods[0];
         setSelectedModuleId(keepMod.id);
         setModReleaseDate(keepMod.releaseDate || '');
       } else {
         setSelectedModuleId('');
         setModReleaseDate('');
       }
-    } catch {
-      setMsg({ type: 'err', text: 'Não foi possível carregar o conteúdo deste curso.' });
+    } catch (err) {
+      if (reqId !== loadSeqRef.current) return;
+      setMsg({
+        type: 'err',
+        text: extractFriendlyFirestoreMessage(
+          err,
+          'Não foi possível carregar o conteúdo deste curso'
+        ),
+      });
+    } finally {
+      if (reqId === loadSeqRef.current) {
+        setLoadingContent(false);
+      }
     }
+  }
+
+  function handleCourseChange(nextCourseId: string) {
+    // Limpa imediatamente o estado do curso/módulo anterior para evitar race condition na gravação
+    setSelectedCourseId(nextCourseId);
+    setSelectedModuleId('');
+    setModReleaseDate('');
+    setModules([]);
+    setLessons([]);
+    setMaterials([]);
+    setAssignments([]);
+    setEditingLessonId(null);
+    setMsg(null);
   }
 
   useEffect(() => {
@@ -116,12 +173,38 @@ export function CourseContentEditor({ courses }: Props) {
     try {
       await updateModuleReleaseDate(selectedModuleId, modReleaseDate);
       setMsg({ type: 'ok', text: 'Data de liberação do módulo atualizada.' });
-      await loadCourseContent(selectedCourseId);
+      await loadCourseContent(selectedCourseId, selectedModuleId);
     } catch {
       setMsg({ type: 'err', text: 'Erro ao atualizar data de liberação.' });
     } finally {
       setBusy(false);
     }
+  }
+
+  const activeCourse = courses.find((c) => c.id === selectedCourseId);
+  const assignmentWeight = activeCourse?.assignmentWeight ?? 40;
+
+  function resetLessonForm() {
+    setEditingLessonId(null);
+    setLDiscipline('');
+    setLTitle('');
+    setLVideoUrl('');
+    setLSummary('');
+    setLContentText('');
+    setLReleaseDate('');
+    setLOrder(modLessons.length + 1);
+  }
+
+  function startEditLesson(les: Lesson) {
+    setEditingLessonId(les.id);
+    setLOrder(les.order);
+    setLDiscipline(les.discipline || '');
+    setLTitle(les.title);
+    setLDuration(les.durationMinutes);
+    setLVideoUrl(les.videoUrl || '');
+    setLReleaseDate(les.releaseDate || '');
+    setLSummary(les.contentSummary || '');
+    setLContentText(les.contentText || '');
   }
 
   async function handleAddLesson(e: React.FormEvent) {
@@ -130,24 +213,37 @@ export function CourseContentEditor({ courses }: Props) {
     setBusy(true);
     setMsg(null);
     try {
-      await createLesson({
-        courseId: selectedCourseId,
-        moduleId: selectedModuleId,
-        order: Number(lOrder),
-        title: lTitle,
-        durationMinutes: Number(lDuration),
-        videoUrl: lVideoUrl,
-        releaseDate: lReleaseDate,
-        contentSummary: lSummary,
-      });
-      setLTitle('');
-      setLVideoUrl('');
-      setLSummary('');
-      setLReleaseDate('');
-      setMsg({ type: 'ok', text: 'Aula cadastrada com sucesso.' });
-      await loadCourseContent(selectedCourseId);
+      if (editingLessonId) {
+        await updateLesson(editingLessonId, {
+          order: Number(lOrder),
+          discipline: lDiscipline,
+          title: lTitle,
+          durationMinutes: Number(lDuration),
+          videoUrl: lVideoUrl,
+          releaseDate: lReleaseDate,
+          contentSummary: lSummary,
+          contentText: lContentText,
+        });
+        setMsg({ type: 'ok', text: 'Aula atualizada com sucesso.' });
+      } else {
+        await createLesson({
+          courseId: selectedCourseId,
+          moduleId: selectedModuleId,
+          order: Number(lOrder),
+          discipline: lDiscipline,
+          title: lTitle,
+          durationMinutes: Number(lDuration),
+          videoUrl: lVideoUrl,
+          releaseDate: lReleaseDate,
+          contentSummary: lSummary,
+          contentText: lContentText,
+        });
+        setMsg({ type: 'ok', text: 'Aula cadastrada com sucesso.' });
+      }
+      resetLessonForm();
+      await loadCourseContent(selectedCourseId, selectedModuleId);
     } catch {
-      setMsg({ type: 'err', text: 'Erro ao cadastrar aula. Verifique suas permissões.' });
+      setMsg({ type: 'err', text: 'Erro ao salvar aula. Verifique suas permissões.' });
     } finally {
       setBusy(false);
     }
@@ -155,11 +251,44 @@ export function CourseContentEditor({ courses }: Props) {
 
   async function handleAddMaterial(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedCourseId || !selectedModuleId || matTitle.trim().length < 3) return;
-    if (!matFile && !matUrl.trim()) {
-      setMsg({ type: 'err', text: 'Envie um arquivo PDF/DOCX ou informe o link da apostila.' });
+    if (!selectedCourseId || !selectedModuleId) {
+      setMsg({ type: 'err', text: 'Selecione um curso e um módulo válido antes de anexar o material.' });
       return;
     }
+    const targetModule = modules.find(
+      (m) => m.id === selectedModuleId && m.courseId === selectedCourseId
+    );
+    if (!targetModule) {
+      setMsg({
+        type: 'err',
+        text: 'O módulo selecionado não pertence ao curso atual. Aguarde o carregamento e selecione novamente.',
+      });
+      return;
+    }
+
+    const cleanTitle = matTitle.trim();
+    if (cleanTitle.length < MATERIAL_TITLE_MIN_LENGTH) {
+      setMsg({
+        type: 'err',
+        text: `O título do material deve ter pelo menos ${MATERIAL_TITLE_MIN_LENGTH} caracteres.`,
+      });
+      return;
+    }
+
+    if (!matFile) {
+      const check = validateMaterialInput({
+        title: matTitle,
+        fileUrl: matUrl,
+      });
+      if (!check.valid) {
+        setMsg({
+          type: 'err',
+          text: check.error || 'Informe um link HTTPS válido com até 600 caracteres.',
+        });
+        return;
+      }
+    }
+
     setBusy(true);
     setMsg(null);
     try {
@@ -169,7 +298,7 @@ export function CourseContentEditor({ courses }: Props) {
         try {
           const uploaded = await uploadCourseMaterialFile({
             courseId: selectedCourseId,
-            moduleId: selectedModuleId,
+            moduleId: targetModule.id,
             file: matFile,
           });
           finalUrl = uploaded.fileUrl;
@@ -187,12 +316,25 @@ export function CourseContentEditor({ courses }: Props) {
         }
       }
 
+      const finalCheck = validateMaterialInput({
+        title: cleanTitle,
+        fileUrl: finalUrl,
+      });
+      if (!finalCheck.valid) {
+        setMsg({
+          type: 'err',
+          text: finalCheck.error || 'URL do material inválida ou acima do limite permitido.',
+        });
+        setBusy(false);
+        return;
+      }
+
       await createMaterial({
         courseId: selectedCourseId,
-        moduleId: selectedModuleId,
-        title: matTitle,
+        moduleId: targetModule.id,
+        title: finalCheck.cleanTitle,
         materialType: matType,
-        fileUrl: finalUrl,
+        fileUrl: finalCheck.cleanUrl,
         storagePath,
         description: matDesc,
       });
@@ -200,10 +342,14 @@ export function CourseContentEditor({ courses }: Props) {
       setMatUrl('');
       setMatFile(null);
       setMatDesc('');
-      setMsg({ type: 'ok', text: 'Material anexado ao módulo.' });
-      await loadCourseContent(selectedCourseId);
-    } catch {
-      setMsg({ type: 'err', text: 'Erro ao salvar material no Firestore.' });
+      setMsg({ type: 'ok', text: 'Material anexado ao módulo com sucesso.' });
+      await loadCourseContent(selectedCourseId, targetModule.id);
+    } catch (err) {
+      const friendly =
+        err instanceof Error && !err.message.trim().startsWith('{')
+          ? err.message
+          : extractFriendlyFirestoreMessage(err, 'Erro ao salvar material no Firestore');
+      setMsg({ type: 'err', text: friendly });
     } finally {
       setBusy(false);
     }
@@ -220,13 +366,17 @@ export function CourseContentEditor({ courses }: Props) {
         moduleId: selectedModuleId,
         title: asgTitle,
         instructions: asgInstructions,
+        weight: assignmentWeight,
         dueDate: asgDueDate,
       });
       setAsgTitle('');
       setAsgDueDate('');
       setAsgInstructions('');
-      setMsg({ type: 'ok', text: 'Trabalho acadêmico criado para o módulo (peso 40%).' });
-      await loadCourseContent(selectedCourseId);
+      setMsg({
+        type: 'ok',
+        text: `Trabalho acadêmico criado para o módulo (peso ${assignmentWeight}%).`,
+      });
+      await loadCourseContent(selectedCourseId, selectedModuleId);
     } catch {
       setMsg({ type: 'err', text: 'Erro ao criar trabalho acadêmico.' });
     } finally {
@@ -262,7 +412,7 @@ export function CourseContentEditor({ courses }: Props) {
           <label className="block text-xs font-semibold text-navy-900 mb-1">Curso / Disciplina</label>
           <select
             value={selectedCourseId}
-            onChange={(e) => setSelectedCourseId(e.target.value)}
+            onChange={(e) => handleCourseChange(e.target.value)}
             className="w-full px-3 py-2 border border-line-strong text-sm bg-white"
           >
             {courses.map((c) => (
@@ -310,7 +460,13 @@ export function CourseContentEditor({ courses }: Props) {
         </div>
       </div>
 
-      {selectedModuleId && (
+      {loadingContent && (
+        <div className="bg-white border border-line p-4 text-xs text-ink-muted">
+          Carregando módulos e materiais do curso selecionado...
+        </div>
+      )}
+
+      {!loadingContent && selectedModuleId && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Aulas & Videoaulas YouTube */}
           <div className="bg-white border border-line p-6 space-y-5">
@@ -355,14 +511,24 @@ export function CourseContentEditor({ courses }: Props) {
                   />
                 </div>
               </div>
-              <input
-                type="text"
-                required
-                value={lTitle}
-                onChange={(e) => setLTitle(e.target.value)}
-                placeholder="Título da aula"
-                className="w-full px-3 py-2 border border-line-strong text-sm"
-              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={lDiscipline}
+                  onChange={(e) => setLDiscipline(e.target.value)}
+                  placeholder="Disciplina (opcional, ex.: Hermenêutica)"
+                  className="w-full px-3 py-2 border border-line-strong text-sm"
+                />
+                <input
+                  type="text"
+                  required
+                  value={lTitle}
+                  onChange={(e) => setLTitle(e.target.value)}
+                  placeholder="Título da aula *"
+                  className="w-full px-3 py-2 border border-line-strong text-sm"
+                />
+              </div>
               <input
                 type="url"
                 value={lVideoUrl}
@@ -383,18 +549,38 @@ export function CourseContentEditor({ courses }: Props) {
               )}
               <textarea
                 rows={2}
+                maxLength={1200}
                 value={lSummary}
                 onChange={(e) => setLSummary(e.target.value)}
                 placeholder="Resumo da aula e referências bíblicas (opcional)"
                 className="w-full px-3 py-2 border border-line-strong text-sm"
               />
-              <button
-                type="submit"
-                disabled={busy}
-                className="px-4 py-2 bg-navy-900 text-white text-sm font-medium hover:bg-navy-800 disabled:opacity-50 cursor-pointer"
-              >
-                Cadastrar aula
-              </button>
+              <textarea
+                rows={3}
+                maxLength={4000}
+                value={lContentText}
+                onChange={(e) => setLContentText(e.target.value)}
+                placeholder="Texto da aula / roteiro de estudo (opcional, exibido ao aluno)"
+                className="w-full px-3 py-2 border border-line-strong text-sm"
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 bg-navy-900 text-white text-sm font-medium hover:bg-navy-800 disabled:opacity-50 cursor-pointer"
+                >
+                  {editingLessonId ? 'Salvar aula' : 'Cadastrar aula'}
+                </button>
+                {editingLessonId && (
+                  <button
+                    type="button"
+                    onClick={resetLessonForm}
+                    className="px-4 py-2 border border-line-strong text-sm text-ink-muted hover:text-navy-900 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                )}
+              </div>
             </form>
 
             <div className="divide-y divide-line border-t border-line pt-2">
@@ -411,22 +597,34 @@ export function CourseContentEditor({ courses }: Props) {
                         {les.title}
                       </p>
                       <p className="text-xs text-ink-subtle tabular-nums">
+                        {les.discipline ? `${les.discipline} · ` : ''}
                         {les.durationMinutes} min
                         {les.videoUrl ? ' · Videoaula vinculada' : ''}
+                        {les.contentText ? ' · Texto' : ''}
                         {les.releaseDate ? ` · Libera em ${les.releaseDate}` : ''}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await deleteLesson(les.id);
-                        await loadCourseContent(selectedCourseId);
-                      }}
-                      className="text-red-700 hover:text-red-900 cursor-pointer"
-                      aria-label={`Remover aula ${les.title}`}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => startEditLesson(les)}
+                        className="text-navy-900 hover:text-gold-700 cursor-pointer"
+                        aria-label={`Editar aula ${les.title}`}
+                      >
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await deleteLesson(les.id);
+                          await loadCourseContent(selectedCourseId, selectedModuleId);
+                        }}
+                        className="text-red-700 hover:text-red-900 cursor-pointer"
+                        aria-label={`Remover aula ${les.title}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
                 ))
               )}
@@ -449,7 +647,9 @@ export function CourseContentEditor({ courses }: Props) {
                     required
                     value={matTitle}
                     onChange={(e) => setMatTitle(e.target.value)}
-                    placeholder="Título do material"
+                    placeholder={`Título do material (mín. ${MATERIAL_TITLE_MIN_LENGTH} caracteres)`}
+                    minLength={MATERIAL_TITLE_MIN_LENGTH}
+                    maxLength={160}
                     className="w-full px-3 py-2 border border-line-strong text-sm"
                   />
                   <select
@@ -464,7 +664,7 @@ export function CourseContentEditor({ courses }: Props) {
                 </div>
                 <div>
                   <label className="block text-xs text-ink-subtle mb-1">
-                    Enviar PDF/DOCX (Firebase Storage, máx. 10 MB)
+                    Enviar PDF/DOCX (Firebase Storage, máx. 10 MB — requer Custom Claims)
                   </label>
                   <input
                     type="file"
@@ -473,15 +673,32 @@ export function CourseContentEditor({ courses }: Props) {
                     className="w-full text-xs text-ink-muted"
                   />
                 </div>
-                <input
-                  type="url"
-                  value={matUrl}
-                  onChange={(e) => setMatUrl(e.target.value)}
-                  placeholder="Ou informe o link externo do PDF/documento"
-                  className="w-full px-3 py-2 border border-line-strong text-sm"
-                />
+                <div>
+                  <input
+                    type="url"
+                    value={matUrl}
+                    onChange={(e) => setMatUrl(e.target.value)}
+                    placeholder={`Ou informe o link HTTPS externo (máx. ${MATERIAL_URL_MAX_LENGTH} caracteres)`}
+                    className="w-full px-3 py-2 border border-line-strong text-sm"
+                  />
+                  {matUrl.trim().length > 0 && (
+                    <p
+                      className={`text-[11px] mt-1 tabular-nums ${
+                        matUrl.trim().length > MATERIAL_URL_MAX_LENGTH
+                          ? 'text-red-800 font-medium'
+                          : 'text-ink-subtle'
+                      }`}
+                    >
+                      {matUrl.trim().length}/{MATERIAL_URL_MAX_LENGTH} caracteres
+                    </p>
+                  )}
+                </div>
+                <p className="text-[11px] leading-relaxed text-ink-muted bg-canvas border border-line p-2.5">
+                  {STORAGE_SPARK_ALTERNATIVE_NOTE}
+                </p>
                 <input
                   type="text"
+                  maxLength={400}
                   value={matDesc}
                   onChange={(e) => setMatDesc(e.target.value)}
                   placeholder="Observação curta (opcional)"
@@ -500,32 +717,49 @@ export function CourseContentEditor({ courses }: Props) {
                 {modMaterials.length === 0 ? (
                   <p className="text-xs text-ink-muted py-2">Nenhum material anexado.</p>
                 ) : (
-                  modMaterials.map((m) => (
-                    <div key={m.id} className="py-2.5 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <a
-                          href={m.fileUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-sm font-medium text-navy-900 hover:text-gold-700 underline truncate block"
+                  modMaterials.map((m) => {
+                    const hasSafeLink = isSafeHttpsUrl(m.fileUrl);
+                    return (
+                      <div key={m.id} className="py-2.5 flex items-start justify-between gap-3">
+                        <div className="min-w-0 space-y-0.5">
+                          {hasSafeLink ? (
+                            <a
+                              href={m.fileUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-sm font-medium text-navy-900 hover:text-gold-700 underline truncate block"
+                            >
+                              {m.title}
+                            </a>
+                          ) : (
+                            <div>
+                              <p className="text-sm font-medium text-navy-900 truncate">{m.title}</p>
+                              <p className="text-[11px] text-red-800">
+                                Link inválido ou inseguro (use apenas https://).
+                              </p>
+                            </div>
+                          )}
+                          <p className="text-xs text-ink-subtle">
+                            {MATERIAL_TYPE_LABELS[m.materialType] || m.materialType.replace('_', ' ')}
+                          </p>
+                          {m.description && (
+                            <p className="text-xs text-ink-muted">{m.description}</p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await deleteMaterial(m.id);
+                            await loadCourseContent(selectedCourseId, selectedModuleId);
+                          }}
+                          className="text-red-700 hover:text-red-900 cursor-pointer shrink-0"
+                          aria-label={`Remover ${m.title}`}
                         >
-                          {m.title}
-                        </a>
-                        <p className="text-xs text-ink-subtle">{m.materialType.replace('_', ' ')}</p>
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await deleteMaterial(m.id);
-                          await loadCourseContent(selectedCourseId);
-                        }}
-                        className="text-red-700 hover:text-red-900 cursor-pointer shrink-0"
-                        aria-label={`Remover ${m.title}`}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -544,7 +778,7 @@ export function CourseContentEditor({ courses }: Props) {
                     required
                     value={asgTitle}
                     onChange={(e) => setAsgTitle(e.target.value)}
-                    placeholder="Título do trabalho (40%)"
+                    placeholder={`Título do trabalho (${assignmentWeight}%)`}
                     className="sm:col-span-2 w-full px-3 py-2 border border-line-strong text-sm"
                   />
                   <input
@@ -578,14 +812,26 @@ export function CourseContentEditor({ courses }: Props) {
                       <div>
                         <p className="text-sm font-medium text-navy-900">{a.title}</p>
                         <p className="text-xs text-ink-subtle tabular-nums">
-                          Peso 40%{a.dueDate ? ` · Prazo ${a.dueDate}` : ''}
+                          Peso {a.weight ?? assignmentWeight}%{a.dueDate ? ` · Prazo ${a.dueDate}` : ''}
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={async () => {
-                          await deleteAssignment(a.id);
-                          await loadCourseContent(selectedCourseId);
+                          setMsg(null);
+                          try {
+                            await deleteAssignment(a.id, selectedCourseId);
+                            setMsg({ type: 'ok', text: `Trabalho "${a.title}" removido.` });
+                            await loadCourseContent(selectedCourseId, selectedModuleId);
+                          } catch (err) {
+                            setMsg({
+                              type: 'err',
+                              text:
+                                err instanceof Error && err.message
+                                  ? err.message
+                                  : 'Não foi possível excluir este trabalho.',
+                            });
+                          }
                         }}
                         className="text-red-700 hover:text-red-900 cursor-pointer"
                         aria-label={`Remover ${a.title}`}

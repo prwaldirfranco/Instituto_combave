@@ -10,8 +10,30 @@ service firebase.storage {
       return request.auth != null && request.auth.token.email_verified == true;
     }
 
-    function isAdminEmail() {
-      return isSignedIn() && request.auth.token.email == 'prwaldirfranco@gmail.com';
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'prwaldirfranco@gmail.com' ||
+        (request.auth.token.get('role', '') == 'admin'
+          && request.auth.token.get('status', 'ativo') == 'ativo')
+      );
+    }
+
+    // Requer Custom Claims (role, status, courseIds / enrolledCourseIds) emitidas por backend confiável,
+    // pois em bancos Firestore nomeados (Enterprise) as regras do Storage não suportam firestore.get().
+    function isAssignedProfessor(courseId) {
+      return isSignedIn()
+        && request.auth.token.get('role', '') == 'professor'
+        && request.auth.token.get('status', 'ativo') == 'ativo'
+        && 'courseIds' in request.auth.token
+        && request.auth.token.courseIds is list
+        && courseId in request.auth.token.courseIds;
+    }
+
+    function isEnrolledStudent(courseId) {
+      return isSignedIn()
+        && 'enrolledCourseIds' in request.auth.token
+        && request.auth.token.enrolledCourseIds is list
+        && courseId in request.auth.token.enrolledCourseIds;
     }
 
     function isAllowedAcademicFile() {
@@ -25,32 +47,40 @@ service firebase.storage {
     }
 
     // Trabalhos acadêmicos privados dos alunos (PDF / DOCX, máx 10 MB)
-    // Nota: em bancos Firestore nomeados (Enterprise), regras de Storage não acessam
-    // firestore.get() diretamente. Professores atribuídos precisam de Custom Claims ou URL assinada via backend.
     match /submissions/{courseId}/{moduleId}/{studentId}/{fileName} {
-      allow read: if isSignedIn() && (request.auth.uid == studentId || isAdminEmail());
+      allow read: if isSignedIn() && (
+        request.auth.uid == studentId ||
+        isAdmin() ||
+        isAssignedProfessor(courseId)
+      );
       allow create, update: if isSignedIn()
         && request.auth.uid == studentId
         && isAllowedAcademicFile();
-      allow delete: if isAdminEmail();
+      allow delete: if isAdmin();
     }
 
-    // Apostilas e materiais de curso (somente admin envia; autenticados verificados leem)
+    // Apostilas e materiais privados de curso (nunca abertos a qualquer autenticado)
     match /materials/{courseId}/{moduleId}/{fileName} {
-      allow read: if isSignedIn();
-      allow create, update: if isAdminEmail() && isAllowedAcademicFile();
-      allow delete: if isAdminEmail();
+      allow read: if isAdmin() || isAssignedProfessor(courseId) || isEnrolledStudent(courseId);
+      allow create, update: if (isAdmin() || isAssignedProfessor(courseId)) && isAllowedAcademicFile();
+      allow delete: if isAdmin() || isAssignedProfessor(courseId);
     }
 
-    // Biblioteca Teológica Digital (PDF até 15 MB; somente admin envia; autenticados verificados leem)
+    // Biblioteca Teológica Digital (PDF até 15 MB)
+    // Obs.: sem Custom Claims ou separação de prefixo público/restrito, a leitura exige e-mail verificado.
     match /library/{discipline}/{fileName} {
       allow read: if isSignedIn();
-      allow create, update: if isAdminEmail()
+      allow create, update: if (
+          isAdmin() ||
+          (isSignedIn()
+            && request.auth.token.get('role', '') == 'professor'
+            && request.auth.token.get('status', 'ativo') == 'ativo')
+        )
         && request.resource != null
         && request.resource.size > 0
         && request.resource.size <= 15 * 1024 * 1024
         && request.resource.contentType == 'application/pdf';
-      allow delete: if isAdminEmail();
+      allow delete: if isAdmin();
     }
   }
 }

@@ -26,10 +26,15 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "title": { "type": "string", "minLength": 3, "maxLength": 160 },
         "slug": { "type": "string", "minLength": 2, "maxLength": 120, "pattern": "^[a-z0-9\\-]+$" },
-        "category": { "type": "string", "enum": ["formacao_completa", "curso_livre"] },
-        "summary": { "type": "string", "minLength": 10, "maxLength": 600 },
+        "category": { "type": "string", "enum": ["formacao_completa", "curso_livre", "capacitacao", "extensao"] },
+        "summary": { "type": "string", "minLength": 10, "maxLength": 1500 },
+        "coverImageUrl": { "type": "string", "maxLength": 600 },
         "durationMonths": { "type": "integer" },
         "workloadHours": { "type": "integer" },
+        "modality": { "type": "string", "enum": ["online", "presencial", "hibrido"] },
+        "isFree": { "type": "boolean" },
+        "priceLabel": { "type": "string", "maxLength": 40 },
+        "enrollmentFeeCents": { "type": "integer" },
         "minPassingGrade": { "type": "number" },
         "examWeight": { "type": "number" },
         "assignmentWeight": { "type": "number" },
@@ -37,6 +42,7 @@
         "professorName": { "type": "string", "maxLength": 120 },
         "issuerType": { "type": "string", "enum": ["proprio", "parceiro"] },
         "partnerInstitution": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["rascunho", "publicado", "arquivado"] },
         "published": { "type": "boolean" },
         "order": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -71,8 +77,10 @@
         "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "moduleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "order": { "type": "integer" },
+        "discipline": { "type": "string", "maxLength": 120 },
         "title": { "type": "string", "minLength": 3, "maxLength": 160 },
         "contentSummary": { "type": "string", "maxLength": 1200 },
+        "contentText": { "type": "string", "maxLength": 4000 },
         "videoUrl": { "type": "string", "maxLength": 400 },
         "durationMinutes": { "type": "integer" },
         "releaseDate": { "type": "string", "maxLength": 40 },
@@ -91,7 +99,7 @@
         "moduleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "title": { "type": "string", "minLength": 3, "maxLength": 160 },
         "materialType": { "type": "string", "enum": ["apostila_pdf", "leitura_obrigatoria", "complementar"] },
-        "fileUrl": { "type": "string", "maxLength": 500 },
+        "fileUrl": { "type": "string", "maxLength": 600 },
         "storagePath": { "type": "string", "maxLength": 400 },
         "description": { "type": "string", "maxLength": 400 },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -110,8 +118,12 @@
         "courseTitle": { "type": "string", "minLength": 3, "maxLength": 160 },
         "status": { "type": "string", "enum": ["ativa", "concluida", "trancada"] },
         "progressPercent": { "type": "number" },
+        "selfDeclaredProgressPercent": { "type": "number" },
         "completedModuleIds": { "type": "array" },
         "completedLessonIds": { "type": "array" },
+        "validatedProgressPercent": { "type": "number" },
+        "validatedCompletedModuleIds": { "type": "array" },
+        "academicCompletionStatus": { "type": "string", "enum": ["em_andamento", "concluido_validado"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -415,6 +427,121 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "studentId", "planId", "completedKeys", "history", "progressPercent", "updatedAt"]
+    },
+    "PaymentSettings": {
+      "title": "PaymentSettings",
+      "description": "Configuração administrativa da chave PIX e taxa padrão de inscrição.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["pix"] },
+        "pixKey": { "type": "string", "maxLength": 160 },
+        "pixKeyType": { "type": "string", "enum": ["", "cpf", "cnpj", "email", "telefone", "aleatoria"] },
+        "receiverName": { "type": "string", "maxLength": 140 },
+        "bankName": { "type": "string", "maxLength": 100 },
+        "instructions": { "type": "string", "maxLength": 800 },
+        "defaultFeeCents": { "type": "integer" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "pixKey", "pixKeyType", "receiverName", "defaultFeeCents", "updatedBy", "updatedAt"]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Cupom promocional de 100% de desconto na taxa de inscrição.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[A-Z0-9_\\-]+$" },
+        "description": { "type": "string", "minLength": 3, "maxLength": 300 },
+        "discountPercent": { "type": "integer", "enum": [100] },
+        "startsAt": { "type": "string", "maxLength": 20 },
+        "endsAt": { "type": "string", "maxLength": 20 },
+        "startsAtTimestamp": { "type": "string", "format": "date-time" },
+        "endsAtTimestamp": { "type": "string", "format": "date-time" },
+        "maxUses": { "type": "integer" },
+        "usedCount": { "type": "integer" },
+        "appliesToAllCourses": { "type": "boolean" },
+        "allowedCourseIds": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "description", "discountPercent", "startsAt", "endsAt", "startsAtTimestamp", "endsAtTimestamp", "maxUses", "usedCount", "appliesToAllCourses", "allowedCourseIds", "active", "createdAt", "updatedAt"]
+    },
+    "CouponRedemption": {
+      "title": "CouponRedemption",
+      "description": "Registro determinístico de uso de cupom por aluno (code_studentId).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 200 },
+        "code": { "type": "string", "maxLength": 40 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "courseTitle": { "type": "string", "maxLength": 160 },
+        "registrationId": { "type": "string", "maxLength": 260 },
+        "status": { "type": "string", "enum": ["pending_coupon_approval", "approved", "rejected"] },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "studentId", "studentName", "courseId", "courseTitle", "registrationId", "status", "createdAt", "updatedAt"]
+    },
+    "CourseRegistration": {
+      "title": "CourseRegistration",
+      "description": "Inscrição financeira independente por aluno e curso (studentId_courseId).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 260 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "studentEmail": { "type": "string", "maxLength": 180 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "courseTitle": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["pending_payment", "pending_confirmation", "pending_coupon_approval", "active", "rejected", "cancelled"] },
+        "paymentStatus": { "type": "string", "enum": ["aguardando_pagamento", "aguardando_confirmacao", "aprovado", "recusado", "isento"] },
+        "paymentMethod": { "type": "string", "enum": ["pix", "cupom_100", "gratuito"] },
+        "originalFeeCents": { "type": "integer" },
+        "discountCents": { "type": "integer" },
+        "finalFeeCents": { "type": "integer" },
+        "couponCode": { "type": "string", "maxLength": 40 },
+        "pixReportedDate": { "type": "string", "maxLength": 20 },
+        "pixReportedAmountCents": { "type": "integer" },
+        "pixTransactionId": { "type": "string", "maxLength": 120 },
+        "pixReportedAt": { "type": "string", "format": "date-time" },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "rejectionReason": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "studentName", "studentEmail", "courseId", "courseTitle", "status", "paymentStatus", "paymentMethod", "originalFeeCents", "discountCents", "finalFeeCents", "createdAt", "updatedAt"]
+    },
+    "PaymentAuditLog": {
+      "title": "PaymentAuditLog",
+      "description": "Registro imutável de auditoria para decisões financeiras e cupons.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "registrationId": { "type": "string", "maxLength": 260 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "courseTitle": { "type": "string", "maxLength": 160 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "action": { "type": "string", "enum": ["pix_confirmed", "pix_rejected", "coupon_approved", "coupon_rejected", "cancelled"] },
+        "amountCents": { "type": "integer" },
+        "couponCode": { "type": "string", "maxLength": 40 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "actorId": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "registrationId", "courseId", "courseTitle", "studentId", "studentName", "action", "amountCents", "actorId", "actorName", "createdAt"]
     }
   },
   "firestore": {
@@ -501,6 +628,26 @@
     "/readingProgress/{progressId}": {
       "schema": { "$ref": "#/entities/ReadingProgress" },
       "description": "Progresso e histórico pessoal do aluno nos planos de leitura."
+    },
+    "/paymentSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/PaymentSettings" },
+      "description": "Configuração institucional da chave PIX e taxa padrão de inscrição."
+    },
+    "/coupons/{code}": {
+      "schema": { "$ref": "#/entities/Coupon" },
+      "description": "Cupons promocionais de 100% de desconto na taxa de inscrição."
+    },
+    "/couponRedemptions/{redemptionId}": {
+      "schema": { "$ref": "#/entities/CouponRedemption" },
+      "description": "Registro determinístico de utilização de cupom por aluno."
+    },
+    "/courseRegistrations/{registrationId}": {
+      "schema": { "$ref": "#/entities/CourseRegistration" },
+      "description": "Inscrições financeiras independentes por aluno e curso."
+    },
+    "/paymentAuditLogs/{auditId}": {
+      "schema": { "$ref": "#/entities/PaymentAuditLog" },
+      "description": "Trilha imutável de auditoria para confirmações e recusas financeiras."
     }
   }
 }

@@ -38,7 +38,8 @@ service cloud.firestore {
     function hasRole(roleName) {
       return isVerified()
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == roleName;
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == roleName
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'ativo';
     }
 
     function isAdmin() {
@@ -53,6 +54,14 @@ service cloud.firestore {
       return isAdmin() || isProfessor();
     }
 
+    function isCoursePublished(courseId) {
+      return isValidId(courseId)
+        && exists(/databases/$(database)/documents/courses/$(courseId))
+        && get(/databases/$(database)/documents/courses/$(courseId)).data.published == true
+        && (!('status' in get(/databases/$(database)/documents/courses/$(courseId)).data)
+            || get(/databases/$(database)/documents/courses/$(courseId)).data.status == 'publicado');
+    }
+
     function isAssignedProfessor(courseId) {
       return isProfessor()
         && isValidId(courseId)
@@ -62,6 +71,35 @@ service cloud.firestore {
 
     function canManageCourse(courseId) {
       return isAdmin() || isAssignedProfessor(courseId);
+    }
+
+    function moduleBelongsToCourse(moduleId, courseId) {
+      return isValidId(moduleId)
+        && isValidId(courseId)
+        && existsAfter(/databases/$(database)/documents/modules/$(moduleId))
+        && getAfter(/databases/$(database)/documents/modules/$(moduleId)).data.courseId == courseId;
+    }
+
+    function examBelongsToCourse(examId, courseId) {
+      return isValidId(examId)
+        && isValidId(courseId)
+        && exists(/databases/$(database)/documents/exams/$(examId))
+        && get(/databases/$(database)/documents/exams/$(examId)).data.courseId == courseId;
+    }
+
+    function listSize(data, key) {
+      return (key in data && data[key] is list) ? data[key].size() : 0;
+    }
+
+    function isValidStudentProgressUpdate(oldData, newData) {
+      let oldLes = listSize(oldData, 'completedLessonIds');
+      let newLes = listSize(newData, 'completedLessonIds');
+      let oldMod = listSize(oldData, 'completedModuleIds');
+      let newMod = listSize(newData, 'completedModuleIds');
+      return (newLes >= oldLes - 1 && newLes <= oldLes + 1)
+        && (newMod >= oldMod - 1 && newMod <= oldMod + 1)
+        && (newLes != oldLes || newMod != oldMod || newData.progressPercent == oldData.progressPercent)
+        && (newData.progressPercent == 0 || newLes > 0 || newMod > 0);
     }
 
     function isValidOptString(data, key, maxLen) {
@@ -85,13 +123,14 @@ service cloud.firestore {
     }
 
     function isEnrolledIn(courseId) {
-      return isSignedIn()
+      return isVerified()
         && isValidId(courseId)
-        && exists(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + courseId));
+        && exists(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + courseId))
+        && get(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + courseId)).data.status == 'ativa';
     }
 
     function isEnrolledInAny(courseIds) {
-      return isSignedIn()
+      return isVerified()
         && courseIds is list
         && (
           (courseIds.size() > 0 && isEnrolledIn(courseIds[0])) ||
@@ -125,26 +164,37 @@ service cloud.firestore {
           'issuerType', 'published', 'order', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'title', 'slug', 'category', 'summary', 'durationMonths',
-          'workloadHours', 'minPassingGrade', 'examWeight', 'assignmentWeight',
+          'id', 'title', 'slug', 'category', 'summary', 'coverImageUrl',
+          'durationMonths', 'workloadHours', 'modality', 'isFree', 'priceLabel',
+          'enrollmentFeeCents', 'minPassingGrade', 'examWeight', 'assignmentWeight',
           'professorId', 'professorName', 'issuerType', 'partnerInstitution',
-          'published', 'order', 'createdAt', 'updatedAt'
+          'status', 'published', 'order', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
         && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 120 && data.slug.matches('^[a-z0-9\\-]+$')
-        && data.category in ['formacao_completa', 'curso_livre']
-        && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 600
+        && data.category in ['formacao_completa', 'curso_livre', 'capacitacao', 'extensao']
+        && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 1500
+        && isValidOptString(data, 'coverImageUrl', 600)
+        && (!('coverImageUrl' in data) || data.coverImageUrl == '' || data.coverImageUrl.matches('^(https?://|/src/assets/).+$'))
         && data.durationMonths is int && data.durationMonths >= 1 && data.durationMonths <= 48
         && data.workloadHours is int && data.workloadHours >= 1 && data.workloadHours <= 2000
+        && (!('modality' in data) || data.modality in ['online', 'presencial', 'hibrido'])
+        && isValidOptBool(data, 'isFree')
+        && isValidOptString(data, 'priceLabel', 40)
+        && isValidOptInt(data, 'enrollmentFeeCents', 0, 1000000)
+        && (!('isFree' in data) || data.isFree == true || ('priceLabel' in data && data.priceLabel is string && data.priceLabel.size() >= 1) || ('enrollmentFeeCents' in data && data.enrollmentFeeCents > 0))
         && (data.minPassingGrade is int || data.minPassingGrade is float) && data.minPassingGrade >= 0 && data.minPassingGrade <= 10
         && (data.examWeight is int || data.examWeight is float) && data.examWeight >= 0 && data.examWeight <= 100
         && (data.assignmentWeight is int || data.assignmentWeight is float) && data.assignmentWeight >= 0 && data.assignmentWeight <= 100
+        && (data.examWeight + data.assignmentWeight == 100)
         && isValidOptString(data, 'professorId', 128)
         && isValidOptString(data, 'professorName', 120)
         && data.issuerType in ['proprio', 'parceiro']
         && isValidOptString(data, 'partnerInstitution', 160)
+        && (!('status' in data) || data.status in ['rascunho', 'publicado', 'arquivado'])
         && data.published is bool
+        && (!('status' in data) || (data.status == 'publicado') == (data.published == true))
         && data.order is int && data.order >= 0 && data.order <= 999
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -167,13 +217,15 @@ service cloud.firestore {
 
     function isValidLesson(data) {
       return data.keys().hasAll(['id', 'courseId', 'moduleId', 'order', 'title', 'durationMinutes', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'courseId', 'moduleId', 'order', 'title', 'contentSummary', 'videoUrl', 'durationMinutes', 'releaseDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'courseId', 'moduleId', 'order', 'discipline', 'title', 'contentSummary', 'contentText', 'videoUrl', 'durationMinutes', 'releaseDate', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.courseId)
         && isValidId(data.moduleId)
         && data.order is int && data.order >= 1 && data.order <= 200
+        && isValidOptString(data, 'discipline', 120)
         && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
         && isValidOptString(data, 'contentSummary', 1200)
+        && isValidOptString(data, 'contentText', 4000)
         && isValidOptString(data, 'videoUrl', 400)
         && data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 600
         && isValidOptString(data, 'releaseDate', 40)
@@ -189,7 +241,7 @@ service cloud.firestore {
         && isValidId(data.moduleId)
         && data.title is string && data.title.size() >= 3 && data.title.size() <= 160
         && data.materialType in ['apostila_pdf', 'leitura_obrigatoria', 'complementar']
-        && data.fileUrl is string && data.fileUrl.size() >= 1 && data.fileUrl.size() <= 500
+        && data.fileUrl is string && data.fileUrl.size() >= 1 && data.fileUrl.size() <= 600
         && isValidOptString(data, 'storagePath', 400)
         && isValidOptString(data, 'description', 400)
         && data.createdAt is timestamp;
@@ -197,7 +249,12 @@ service cloud.firestore {
 
     function isValidEnrollment(data) {
       return data.keys().hasAll(['id', 'studentId', 'studentName', 'courseId', 'courseTitle', 'status', 'progressPercent', 'completedModuleIds', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'studentId', 'studentName', 'courseId', 'courseTitle', 'status', 'progressPercent', 'completedModuleIds', 'completedLessonIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'studentId', 'studentName', 'courseId', 'courseTitle', 'status',
+          'progressPercent', 'selfDeclaredProgressPercent', 'completedModuleIds',
+          'completedLessonIds', 'validatedProgressPercent', 'validatedCompletedModuleIds',
+          'academicCompletionStatus', 'createdAt', 'updatedAt'
+        ])
         && isValidId(data.id)
         && isValidId(data.studentId)
         && data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 120
@@ -205,9 +262,13 @@ service cloud.firestore {
         && data.courseTitle is string && data.courseTitle.size() >= 3 && data.courseTitle.size() <= 160
         && data.status in ['ativa', 'concluida', 'trancada']
         && (data.progressPercent is int || data.progressPercent is float) && data.progressPercent >= 0 && data.progressPercent <= 100
+        && isValidOptNumber(data, 'selfDeclaredProgressPercent', 0, 100)
         && data.completedModuleIds is list && data.completedModuleIds.size() <= 60
         && (data.completedModuleIds.size() == 0 || data.completedModuleIds[0] is string)
         && (!( 'completedLessonIds' in data ) || (data.completedLessonIds is list && data.completedLessonIds.size() <= 300 && (data.completedLessonIds.size() == 0 || data.completedLessonIds[0] is string)))
+        && isValidOptNumber(data, 'validatedProgressPercent', 0, 100)
+        && (!( 'validatedCompletedModuleIds' in data ) || (data.validatedCompletedModuleIds is list && data.validatedCompletedModuleIds.size() <= 60 && (data.validatedCompletedModuleIds.size() == 0 || data.validatedCompletedModuleIds[0] is string)))
+        && (!('academicCompletionStatus' in data) || data.academicCompletionStatus in ['em_andamento', 'concluido_validado'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -517,8 +578,14 @@ service cloud.firestore {
     }
 
     match /courses/{courseId} {
-      allow get: if isValidId(courseId) && (existing().published == true || isAdmin() || ('professorId' in existing() && existing().professorId == request.auth.uid));
-      allow list: if existing().published == true || isAdmin() || (isProfessor() && 'professorId' in existing() && existing().professorId == request.auth.uid);
+      allow get: if isValidId(courseId) && (
+        (existing().published == true && (!('status' in existing()) || existing().status == 'publicado')) ||
+        isAdmin() ||
+        (isProfessor() && 'professorId' in existing() && existing().professorId == request.auth.uid)
+      );
+      allow list: if (existing().published == true && (!('status' in existing()) || existing().status == 'publicado'))
+        || isAdmin()
+        || (isProfessor() && 'professorId' in existing() && existing().professorId == request.auth.uid);
       allow create: if isValidId(courseId)
         && isAdmin()
         && isValidCourse(incoming())
@@ -532,16 +599,24 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'title', 'slug', 'category', 'summary', 'durationMonths', 'workloadHours',
-          'minPassingGrade', 'examWeight', 'assignmentWeight', 'professorId',
-          'professorName', 'issuerType', 'partnerInstitution', 'published', 'order', 'updatedAt'
+          'title', 'slug', 'category', 'summary', 'coverImageUrl',
+          'durationMonths', 'workloadHours', 'modality', 'isFree', 'priceLabel',
+          'enrollmentFeeCents', 'minPassingGrade', 'examWeight', 'assignmentWeight',
+          'professorId', 'professorName', 'issuerType', 'partnerInstitution',
+          'status', 'published', 'order', 'updatedAt'
         ]);
       allow delete: if isValidId(courseId) && isAdmin();
     }
 
     match /modules/{moduleId} {
-      allow get: if isValidId(moduleId);
-      allow list: if true;
+      allow get: if isValidId(moduleId) && (
+        isCoursePublished(existing().courseId) ||
+        canManageCourse(existing().courseId) ||
+        isEnrolledIn(existing().courseId)
+      );
+      allow list: if isCoursePublished(existing().courseId)
+        || canManageCourse(existing().courseId)
+        || isEnrolledIn(existing().courseId);
       allow create: if isValidId(moduleId)
         && canManageCourse(incoming().courseId)
         && isValidModule(incoming())
@@ -567,7 +642,7 @@ service cloud.firestore {
         && canManageCourse(incoming().courseId)
         && isValidLesson(incoming())
         && incoming().id == lessonId
-        && existsAfter(/databases/$(database)/documents/modules/$(incoming().moduleId))
+        && moduleBelongsToCourse(incoming().moduleId, incoming().courseId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(lessonId)
@@ -578,7 +653,7 @@ service cloud.firestore {
         && incoming().moduleId == existing().moduleId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['order', 'title', 'contentSummary', 'videoUrl', 'durationMinutes', 'releaseDate', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['order', 'discipline', 'title', 'contentSummary', 'contentText', 'videoUrl', 'durationMinutes', 'releaseDate', 'updatedAt']);
       allow delete: if isValidId(lessonId) && canManageCourse(existing().courseId);
     }
 
@@ -589,7 +664,7 @@ service cloud.firestore {
         && canManageCourse(incoming().courseId)
         && isValidMaterial(incoming())
         && incoming().id == materialId
-        && existsAfter(/databases/$(database)/documents/modules/$(incoming().moduleId))
+        && moduleBelongsToCourse(incoming().moduleId, incoming().courseId)
         && incoming().createdAt == request.time;
       allow update: if isValidId(materialId)
         && canManageCourse(existing().courseId)
@@ -615,11 +690,20 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (isVerified()
-            && get(/databases/$(database)/documents/courses/$(incoming().courseId)).data.published == true
+            && isCoursePublished(incoming().courseId)
+            && (!('isFree' in get(/databases/$(database)/documents/courses/$(incoming().courseId)).data)
+                || get(/databases/$(database)/documents/courses/$(incoming().courseId)).data.isFree == true)
+            && (!('enrollmentFeeCents' in get(/databases/$(database)/documents/courses/$(incoming().courseId)).data)
+                || get(/databases/$(database)/documents/courses/$(incoming().courseId)).data.enrollmentFeeCents == 0)
             && incoming().studentId == request.auth.uid
             && incoming().status == 'ativa'
             && incoming().progressPercent == 0
-            && incoming().completedModuleIds.size() == 0)
+            && (!('selfDeclaredProgressPercent' in incoming()) || incoming().selfDeclaredProgressPercent == 0)
+            && !('validatedProgressPercent' in incoming())
+            && !('validatedCompletedModuleIds' in incoming())
+            && !('academicCompletionStatus' in incoming())
+            && incoming().completedModuleIds.size() == 0
+            && (!('completedLessonIds' in incoming()) || incoming().completedLessonIds.size() == 0))
         );
       allow update: if isValidId(enrollmentId)
         && isValidEnrollment(incoming())
@@ -629,8 +713,21 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progressPercent', 'completedModuleIds', 'completedLessonIds', 'studentName', 'courseTitle', 'updatedAt'])) ||
-          (isVerified() && existing().studentId == request.auth.uid && existing().status == 'ativa' && incoming().diff(existing()).affectedKeys().hasOnly(['progressPercent', 'completedModuleIds', 'completedLessonIds', 'updatedAt']))
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'progressPercent', 'selfDeclaredProgressPercent', 'completedModuleIds',
+            'completedLessonIds', 'validatedProgressPercent', 'validatedCompletedModuleIds',
+            'academicCompletionStatus', 'studentName', 'courseTitle', 'updatedAt'
+          ])) ||
+          (isAssignedProfessor(existing().courseId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'validatedProgressPercent', 'validatedCompletedModuleIds', 'academicCompletionStatus', 'updatedAt'
+          ])) ||
+          (isVerified()
+            && existing().studentId == request.auth.uid
+            && existing().status == 'ativa'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'progressPercent', 'selfDeclaredProgressPercent', 'completedModuleIds', 'completedLessonIds', 'updatedAt'
+            ])
+            && isValidStudentProgressUpdate(existing(), incoming()))
         );
       allow delete: if isValidId(enrollmentId) && isAdmin();
     }
@@ -642,7 +739,7 @@ service cloud.firestore {
         && canManageCourse(incoming().courseId)
         && isValidExam(incoming())
         && incoming().id == examId
-        && existsAfter(/databases/$(database)/documents/modules/$(incoming().moduleId))
+        && moduleBelongsToCourse(incoming().moduleId, incoming().courseId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(examId)
@@ -657,14 +754,26 @@ service cloud.firestore {
       allow delete: if isValidId(examId) && canManageCourse(existing().courseId);
     }
 
-    // Safe student-readable questions (NO correctIndex stored here)
+    // Safe student-readable questions (NO correctIndex stored here; published exams only for students)
     match /questions/{questionId} {
-      allow get: if isValidId(questionId) && (canManageCourse(existing().courseId) || isEnrolledIn(existing().courseId));
-      allow list: if canManageCourse(existing().courseId) || isEnrolledIn(existing().courseId);
+      allow get: if isValidId(questionId) && (
+        canManageCourse(existing().courseId) ||
+        (isEnrolledIn(existing().courseId)
+          && isValidId(existing().examId)
+          && exists(/databases/$(database)/documents/exams/$(existing().examId))
+          && get(/databases/$(database)/documents/exams/$(existing().examId)).data.published == true)
+      );
+      allow list: if canManageCourse(existing().courseId) || (
+        isEnrolledIn(existing().courseId)
+        && isValidId(existing().examId)
+        && exists(/databases/$(database)/documents/exams/$(existing().examId))
+        && get(/databases/$(database)/documents/exams/$(existing().examId)).data.published == true
+      );
       allow create: if isValidId(questionId)
         && canManageCourse(incoming().courseId)
         && isValidQuestion(incoming())
         && incoming().id == questionId
+        && examBelongsToCourse(incoming().examId, incoming().courseId)
         && incoming().createdAt == request.time;
       allow update: if isValidId(questionId)
         && canManageCourse(existing().courseId)
@@ -685,6 +794,7 @@ service cloud.firestore {
         && canManageCourse(incoming().courseId)
         && isValidQuestionKey(incoming())
         && incoming().id == questionId
+        && examBelongsToCourse(incoming().examId, incoming().courseId)
         && incoming().updatedAt == request.time;
       allow update: if isValidId(questionId)
         && canManageCourse(existing().courseId)
@@ -705,6 +815,7 @@ service cloud.firestore {
         && isVerified()
         && isValidExamAttempt(incoming())
         && incoming().id == attemptId
+        && attemptId == incoming().studentId + '_' + incoming().examId + '_' + string(incoming().attemptNumber)
         && incoming().studentId == request.auth.uid
         && incoming().status == 'em_andamento'
         && !('answers' in incoming())
@@ -712,8 +823,10 @@ service cloud.firestore {
         && !('maxScore' in incoming())
         && !('autoGraded' in incoming())
         && isEnrolledIn(incoming().courseId)
-        && exists(/databases/$(database)/documents/exams/$(incoming().examId))
+        && examBelongsToCourse(incoming().examId, incoming().courseId)
+        && get(/databases/$(database)/documents/exams/$(incoming().examId)).data.moduleId == incoming().moduleId
         && get(/databases/$(database)/documents/exams/$(incoming().examId)).data.published == true
+        && incoming().attemptNumber <= get(/databases/$(database)/documents/exams/$(incoming().examId)).data.maxAttempts
         && incoming().createdAt == request.time;
       allow update: if isValidId(attemptId)
         && isValidExamAttempt(incoming())
@@ -724,12 +837,19 @@ service cloud.firestore {
         && incoming().moduleId == existing().moduleId
         && incoming().createdAt == existing().createdAt
         && (
-          // Student submits answers ONCE (cannot touch score/autoGraded)
+          // Student submits answers ONCE within exam duration (+2 min clock/network grace)
           (isVerified()
             && existing().studentId == request.auth.uid
             && existing().status == 'em_andamento'
             && incoming().status == 'enviada'
             && incoming().submittedAt == request.time
+            && exists(/databases/$(database)/documents/exams/$(existing().examId))
+            && request.time <= existing().createdAt + duration.value(
+              (('durationMinutes' in get(/databases/$(database)/documents/exams/$(existing().examId)).data)
+                ? get(/databases/$(database)/documents/exams/$(existing().examId)).data.durationMinutes
+                : 45) + 2,
+              'm'
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly(['answers', 'status', 'submittedAt'])) ||
           // Assigned professor or admin grades submitted attempt only
           (canManageCourse(existing().courseId)
@@ -748,7 +868,7 @@ service cloud.firestore {
         && canManageCourse(incoming().courseId)
         && isValidAssignment(incoming())
         && incoming().id == assignmentId
-        && existsAfter(/databases/$(database)/documents/modules/$(incoming().moduleId))
+        && moduleBelongsToCourse(incoming().moduleId, incoming().courseId)
         && incoming().createdAt == request.time;
       allow update: if isValidId(assignmentId)
         && canManageCourse(existing().courseId)
@@ -806,10 +926,14 @@ service cloud.firestore {
         && canManageCourse(incoming().courseId)
         && isValidGrade(incoming())
         && incoming().id == gradeId
+        && exists(/databases/$(database)/documents/enrollments/$(incoming().studentId + '_' + incoming().courseId))
+        && moduleBelongsToCourse(incoming().moduleId, incoming().courseId)
         && incoming().updatedAt == request.time
         && (
           incoming().status != 'aprovado' ||
-          (('examScore' in incoming()) && ('assignmentScore' in incoming()) && ('finalAverage' in incoming()) && incoming().finalAverage >= 7.0)
+          (('finalAverage' in incoming())
+            && exists(/databases/$(database)/documents/courses/$(incoming().courseId))
+            && incoming().finalAverage >= get(/databases/$(database)/documents/courses/$(incoming().courseId)).data.minPassingGrade)
         );
       allow update: if isValidId(gradeId)
         && canManageCourse(existing().courseId)
@@ -822,7 +946,9 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['examScore', 'assignmentScore', 'recoveryScore', 'previousAverage', 'finalAverage', 'history', 'status', 'studentName', 'moduleTitle', 'updatedAt'])
         && (
           incoming().status != 'aprovado' ||
-          (('examScore' in incoming()) && ('assignmentScore' in incoming()) && ('finalAverage' in incoming()) && incoming().finalAverage >= 7.0)
+          (('finalAverage' in incoming())
+            && exists(/databases/$(database)/documents/courses/$(incoming().courseId))
+            && incoming().finalAverage >= get(/databases/$(database)/documents/courses/$(incoming().courseId)).data.minPassingGrade)
         );
       allow delete: if isValidId(gradeId) && isAdmin();
     }
@@ -845,7 +971,9 @@ service cloud.firestore {
         && incoming().authenticityCode == existing().authenticityCode
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'institutionalSignature', 'partnerInstitution']);
-      allow delete: if isValidId(certificateId) && isAdmin();
+      allow delete: if isValidId(certificateId)
+        && isAdmin()
+        && !existsAfter(/databases/$(database)/documents/certificateVerifications/$(existing().authenticityCode));
     }
 
     match /certificateVerifications/{code} {
@@ -1028,6 +1156,339 @@ service cloud.firestore {
         && existing().studentId == request.auth.uid
         && incoming().updatedAt == request.time;
       allow delete: if isValidId(progressId) && (isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid));
+    }
+
+    // 5. Financial Controls: Enrollment Fees, Manual PIX, 100% Coupons & Immutable Audit Trail
+    function expectedCourseFeeCents(courseId) {
+      let c = get(/databases/$(database)/documents/courses/$(courseId)).data;
+      return (!('isFree' in c) || c.isFree == true)
+        ? 0
+        : (('enrollmentFeeCents' in c && c.enrollmentFeeCents is int) ? c.enrollmentFeeCents : 5000);
+    }
+
+    function isValidPaymentSettings(data) {
+      return data.keys().hasAll(['id', 'pixKey', 'pixKeyType', 'receiverName', 'defaultFeeCents', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'pixKey', 'pixKeyType', 'receiverName', 'bankName', 'instructions', 'defaultFeeCents', 'updatedBy', 'updatedByName', 'updatedAt'])
+        && data.id == 'pix'
+        && data.pixKey is string && data.pixKey.size() <= 160
+        && data.pixKeyType in ['', 'cpf', 'cnpj', 'email', 'telefone', 'aleatoria']
+        && data.receiverName is string && data.receiverName.size() <= 140
+        && isValidOptString(data, 'bankName', 100)
+        && isValidOptString(data, 'instructions', 800)
+        && data.defaultFeeCents is int && data.defaultFeeCents >= 0 && data.defaultFeeCents <= 1000000
+        && isValidId(data.updatedBy)
+        && isValidOptString(data, 'updatedByName', 120)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCoupon(data) {
+      return data.keys().hasAll([
+          'code', 'description', 'discountPercent', 'startsAt', 'endsAt',
+          'startsAtTimestamp', 'endsAtTimestamp', 'maxUses', 'usedCount',
+          'appliesToAllCourses', 'allowedCourseIds', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'description', 'discountPercent', 'startsAt', 'endsAt',
+          'startsAtTimestamp', 'endsAtTimestamp', 'maxUses', 'usedCount',
+          'appliesToAllCourses', 'allowedCourseIds', 'active', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.code is string && data.code.size() >= 3 && data.code.size() <= 40 && data.code.matches('^[A-Z0-9_\\-]+$')
+        && data.description is string && data.description.size() >= 3 && data.description.size() <= 300
+        && data.discountPercent == 100
+        && data.startsAt is string && data.startsAt.size() >= 8 && data.startsAt.size() <= 20
+        && data.endsAt is string && data.endsAt.size() >= 8 && data.endsAt.size() <= 20
+        && data.endsAt >= data.startsAt
+        && data.startsAtTimestamp is timestamp
+        && data.endsAtTimestamp is timestamp
+        && data.endsAtTimestamp >= data.startsAtTimestamp
+        && data.maxUses is int && data.maxUses >= 1 && data.maxUses <= 100000
+        && data.usedCount is int && data.usedCount >= 0 && data.usedCount <= data.maxUses
+        && data.appliesToAllCourses is bool
+        && data.allowedCourseIds is list && data.allowedCourseIds.size() <= 50
+        && (data.allowedCourseIds.size() == 0 || data.allowedCourseIds[0] is string)
+        && data.active is bool
+        && isValidOptString(data, 'createdBy', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCouponRedemption(data) {
+      return data.keys().hasAll([
+          'id', 'code', 'studentId', 'studentName', 'courseId', 'courseTitle',
+          'registrationId', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'code', 'studentId', 'studentName', 'courseId', 'courseTitle',
+          'registrationId', 'status', 'reviewedBy', 'reviewedByName',
+          'reviewedAt', 'reviewNote', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.code is string && data.code.size() >= 3 && data.code.size() <= 40 && data.code.matches('^[A-Z0-9_\\-]+$')
+        && isValidId(data.studentId)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && isValidId(data.courseId)
+        && data.courseTitle is string && data.courseTitle.size() >= 3 && data.courseTitle.size() <= 160
+        && isValidId(data.registrationId)
+        && data.status in ['pending_coupon_approval', 'approved', 'rejected']
+        && isValidOptString(data, 'reviewedBy', 128)
+        && isValidOptString(data, 'reviewedByName', 120)
+        && isValidOptTimestamp(data, 'reviewedAt')
+        && isValidOptString(data, 'reviewNote', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCourseRegistration(data) {
+      return data.keys().hasAll([
+          'id', 'studentId', 'studentName', 'studentEmail', 'courseId', 'courseTitle',
+          'status', 'paymentStatus', 'paymentMethod', 'originalFeeCents',
+          'discountCents', 'finalFeeCents', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'studentId', 'studentName', 'studentEmail', 'courseId', 'courseTitle',
+          'status', 'paymentStatus', 'paymentMethod', 'originalFeeCents',
+          'discountCents', 'finalFeeCents', 'couponCode',
+          'pixReportedDate', 'pixReportedAmountCents', 'pixTransactionId', 'pixReportedAt',
+          'reviewedBy', 'reviewedByName', 'reviewedAt', 'rejectionReason',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.studentId)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && data.studentEmail is string && data.studentEmail.size() >= 5 && data.studentEmail.size() <= 180
+        && isValidId(data.courseId)
+        && data.courseTitle is string && data.courseTitle.size() >= 3 && data.courseTitle.size() <= 160
+        && data.status in ['pending_payment', 'pending_confirmation', 'pending_coupon_approval', 'active', 'rejected', 'cancelled']
+        && data.paymentStatus in ['aguardando_pagamento', 'aguardando_confirmacao', 'aprovado', 'recusado', 'isento']
+        && data.paymentMethod in ['pix', 'cupom_100', 'gratuito']
+        && data.originalFeeCents is int && data.originalFeeCents >= 0 && data.originalFeeCents <= 1000000
+        && data.discountCents is int && data.discountCents >= 0 && data.discountCents <= data.originalFeeCents
+        && data.finalFeeCents is int && data.finalFeeCents == (data.originalFeeCents - data.discountCents)
+        && isValidOptString(data, 'couponCode', 40)
+        && isValidOptString(data, 'pixReportedDate', 20)
+        && isValidOptInt(data, 'pixReportedAmountCents', 1, 1000000)
+        && isValidOptString(data, 'pixTransactionId', 120)
+        && isValidOptTimestamp(data, 'pixReportedAt')
+        && isValidOptString(data, 'reviewedBy', 128)
+        && isValidOptString(data, 'reviewedByName', 120)
+        && isValidOptTimestamp(data, 'reviewedAt')
+        && isValidOptString(data, 'rejectionReason', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'registrationId', 'courseId', 'courseTitle', 'studentId', 'studentName',
+          'action', 'amountCents', 'actorId', 'actorName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'registrationId', 'courseId', 'courseTitle', 'studentId', 'studentName',
+          'action', 'amountCents', 'couponCode', 'reason', 'actorId', 'actorName', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.registrationId)
+        && isValidId(data.courseId)
+        && data.courseTitle is string && data.courseTitle.size() >= 3 && data.courseTitle.size() <= 160
+        && isValidId(data.studentId)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 120
+        && data.action in ['pix_confirmed', 'pix_rejected', 'coupon_approved', 'coupon_rejected', 'cancelled']
+        && data.amountCents is int && data.amountCents >= 0 && data.amountCents <= 1000000
+        && isValidOptString(data, 'couponCode', 40)
+        && isValidOptString(data, 'reason', 500)
+        && isValidId(data.actorId)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isCouponEligibleNow(code, courseId) {
+      let c = get(/databases/$(database)/documents/coupons/$(code)).data;
+      let cAfter = getAfter(/databases/$(database)/documents/coupons/$(code)).data;
+      return exists(/databases/$(database)/documents/coupons/$(code))
+        && c.active == true
+        && c.discountPercent == 100
+        && request.time >= c.startsAtTimestamp
+        && request.time <= c.endsAtTimestamp
+        && (c.appliesToAllCourses == true || courseId in c.allowedCourseIds)
+        && cAfter.usedCount == c.usedCount + 1
+        && cAfter.usedCount <= c.maxUses;
+    }
+
+    match /paymentSettings/{settingId} {
+      allow get: if settingId == 'pix' && isVerified();
+      allow list: if isAdmin();
+      allow create, update: if settingId == 'pix'
+        && isAdmin()
+        && isValidPaymentSettings(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /coupons/{code} {
+      // Students may validate a specific exact code they know via get, never enumerate via list.
+      allow get: if isValidId(code) && (isAdmin() || isVerified());
+      allow list: if isAdmin();
+      allow create: if isValidId(code)
+        && isAdmin()
+        && isValidCoupon(incoming())
+        && incoming().code == code
+        && incoming().usedCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(code)
+        && isValidCoupon(incoming())
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isVerified()
+            && existing().active == true
+            && request.time >= existing().startsAtTimestamp
+            && request.time <= existing().endsAtTimestamp
+            && incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'updatedAt'])
+            && incoming().usedCount == existing().usedCount + 1
+            && incoming().usedCount <= existing().maxUses
+            && !exists(/databases/$(database)/documents/couponRedemptions/$(code + '_' + request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/couponRedemptions/$(code + '_' + request.auth.uid))
+            && getAfter(/databases/$(database)/documents/couponRedemptions/$(code + '_' + request.auth.uid)).data.studentId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/couponRedemptions/$(code + '_' + request.auth.uid)).data.status == 'pending_coupon_approval')
+        );
+      allow delete: if false;
+    }
+
+    match /couponRedemptions/{redemptionId} {
+      allow get: if isValidId(redemptionId) && (isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid);
+      allow create: if isValidId(redemptionId)
+        && isVerified()
+        && isValidCouponRedemption(incoming())
+        && incoming().id == redemptionId
+        && redemptionId == incoming().code + '_' + request.auth.uid
+        && incoming().studentId == request.auth.uid
+        && incoming().registrationId == request.auth.uid + '_' + incoming().courseId
+        && incoming().status == 'pending_coupon_approval'
+        && !('reviewedBy' in incoming())
+        && !('reviewedAt' in incoming())
+        && !('reviewNote' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isCouponEligibleNow(incoming().code, incoming().courseId)
+        && existsAfter(/databases/$(database)/documents/courseRegistrations/$(incoming().registrationId))
+        && getAfter(/databases/$(database)/documents/courseRegistrations/$(incoming().registrationId)).data.couponCode == incoming().code
+        && getAfter(/databases/$(database)/documents/courseRegistrations/$(incoming().registrationId)).data.status == 'pending_coupon_approval';
+      allow update: if isValidId(redemptionId)
+        && isAdmin()
+        && isValidCouponRedemption(incoming())
+        && incoming().id == existing().id
+        && incoming().code == existing().code
+        && incoming().studentId == existing().studentId
+        && incoming().courseId == existing().courseId
+        && incoming().registrationId == existing().registrationId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /courseRegistrations/{registrationId} {
+      allow get: if isValidId(registrationId) && (isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid);
+      allow create: if isValidId(registrationId)
+        && isValidCourseRegistration(incoming())
+        && incoming().id == registrationId
+        && registrationId == incoming().studentId + '_' + incoming().courseId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isVerified()
+            && isCoursePublished(incoming().courseId)
+            && incoming().studentId == request.auth.uid
+            && !('reviewedBy' in incoming())
+            && !('reviewedByName' in incoming())
+            && !('reviewedAt' in incoming())
+            && !('rejectionReason' in incoming())
+            && expectedCourseFeeCents(incoming().courseId) > 0
+            && incoming().originalFeeCents == expectedCourseFeeCents(incoming().courseId)
+            && (
+              (incoming().paymentMethod == 'pix'
+                && incoming().discountCents == 0
+                && incoming().finalFeeCents == incoming().originalFeeCents
+                && incoming().status == 'pending_payment'
+                && incoming().paymentStatus == 'aguardando_pagamento'
+                && !('couponCode' in incoming())) ||
+              (incoming().paymentMethod == 'cupom_100'
+                && incoming().discountCents == incoming().originalFeeCents
+                && incoming().finalFeeCents == 0
+                && incoming().status == 'pending_coupon_approval'
+                && incoming().paymentStatus == 'aguardando_confirmacao'
+                && 'couponCode' in incoming()
+                && isValidId(incoming().couponCode)
+                && existsAfter(/databases/$(database)/documents/couponRedemptions/$(incoming().couponCode + '_' + request.auth.uid))
+                && getAfter(/databases/$(database)/documents/couponRedemptions/$(incoming().couponCode + '_' + request.auth.uid)).data.registrationId == registrationId)
+            ))
+        );
+      allow update: if isValidId(registrationId)
+        && isValidCourseRegistration(incoming())
+        && incoming().id == existing().id
+        && incoming().studentId == existing().studentId
+        && incoming().courseId == existing().courseId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && !(existing().status == 'active'
+             && incoming().status in ['pending_payment', 'pending_confirmation', 'pending_coupon_approval'])
+        && (
+          isAdmin() ||
+          (isVerified()
+            && existing().studentId == request.auth.uid
+            && existing().paymentMethod == 'pix'
+            && existing().status in ['pending_payment', 'rejected']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'paymentStatus', 'pixReportedDate', 'pixReportedAmountCents',
+              'pixTransactionId', 'pixReportedAt', 'updatedAt'
+            ])
+            && incoming().status == 'pending_confirmation'
+            && incoming().paymentStatus == 'aguardando_confirmacao'
+            && 'pixReportedDate' in incoming() && incoming().pixReportedDate.size() >= 8
+            && 'pixReportedAmountCents' in incoming() && incoming().pixReportedAmountCents > 0
+            && 'pixTransactionId' in incoming() && incoming().pixTransactionId.size() >= 3
+            && incoming().pixReportedAt == request.time) ||
+          (isVerified()
+            && existing().studentId == request.auth.uid
+            && existing().status in ['pending_payment', 'pending_confirmation']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && incoming().status == 'cancelled') ||
+          (isVerified()
+            && existing().studentId == request.auth.uid
+            && existing().status in ['pending_payment', 'rejected', 'cancelled']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'paymentStatus', 'paymentMethod', 'discountCents',
+              'finalFeeCents', 'couponCode', 'updatedAt'
+            ])
+            && incoming().paymentMethod == 'cupom_100'
+            && incoming().originalFeeCents == existing().originalFeeCents
+            && incoming().discountCents == existing().originalFeeCents
+            && incoming().finalFeeCents == 0
+            && incoming().status == 'pending_coupon_approval'
+            && incoming().paymentStatus == 'aguardando_confirmacao'
+            && 'couponCode' in incoming()
+            && isValidId(incoming().couponCode)
+            && existsAfter(/databases/$(database)/documents/couponRedemptions/$(incoming().couponCode + '_' + request.auth.uid))
+            && getAfter(/databases/$(database)/documents/couponRedemptions/$(incoming().couponCode + '_' + request.auth.uid)).data.registrationId == registrationId)
+        );
+      allow delete: if false;
+    }
+
+    match /paymentAuditLogs/{auditId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(auditId)
+        && isAdmin()
+        && isValidPaymentAuditLog(incoming())
+        && incoming().id == auditId
+        && incoming().actorId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
   }
 }

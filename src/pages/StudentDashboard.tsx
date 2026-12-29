@@ -4,7 +4,10 @@ import {
   BookOpen,
   CheckSquare,
   ClipboardList,
+  CreditCard,
+  Download,
   ExternalLink,
+  FileText,
   FileUp,
   Library,
   Lock,
@@ -25,7 +28,13 @@ import {
   startExamAttempt,
 } from '../lib/academicService';
 import {
+  CourseBundle,
+  CourseBundleErrors,
+  loadCourseBundleSafely,
+} from '../lib/courseBundleLoader';
+import {
   fetchCourseModules,
+  fetchPublishedCourses,
   fetchStudentAnnouncements,
   fetchStudentCertificates,
   fetchStudentEnrollments,
@@ -41,29 +50,38 @@ import {
   Announcement,
   Assignment,
   CertificateRecord,
-  CourseModule,
+  Course,
   Enrollment,
   Exam,
   ExamAttempt,
   GradeRecord,
   Lesson,
-  Material,
+  MATERIAL_TYPE_LABELS,
   Submission,
   extractYouTubeEmbedUrl,
   isReleasedYet,
+  isSafeHttpsUrl,
 } from '../types/academic';
+import { CourseCheckoutModal } from '../components/finance/CourseCheckoutModal';
+import { cancelOwnRegistration, fetchStudentRegistrations } from '../lib/financeService';
+import {
+  CourseRegistration,
+  PAYMENT_STATUS_LABELS,
+  REGISTRATION_STATUS_LABELS,
+  formatBRLFromCents,
+} from '../types/finance';
+import { CertificateDownloadModal } from '../components/academic/CertificateDownloadModal';
 import { ExamPlayerModal } from '../components/academic/ExamPlayerModal';
 import { AppRoute } from '../components/Navbar';
 
-type StudentTab = 'cursos' | 'provas' | 'trabalhos' | 'notas' | 'certificados' | 'perfil';
-
-interface CourseBundle {
-  modules: CourseModule[];
-  lessons: Lesson[];
-  materials: Material[];
-  exams: Exam[];
-  assignments: Assignment[];
-}
+type StudentTab =
+  | 'cursos'
+  | 'inscricoes'
+  | 'provas'
+  | 'trabalhos'
+  | 'notas'
+  | 'certificados'
+  | 'perfil';
 
 export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute) => void }) {
   const {
@@ -78,6 +96,11 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
 
   const [tab, setTab] = useState<StudentTab>('cursos');
   const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
+  const [registrations, setRegistrations] = useState<CourseRegistration[]>([]);
+  const [checkoutTarget, setCheckoutTarget] = useState<{
+    course: Course;
+    registration: CourseRegistration;
+  } | null>(null);
   const [grades, setGrades] = useState<GradeRecord[]>([]);
   const [certificates, setCertificates] = useState<CertificateRecord[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
@@ -86,6 +109,9 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
   const [libraryConsultedCount, setLibraryConsultedCount] = useState(0);
   const [readingAvgPercent, setReadingAvgPercent] = useState<number | null>(null);
   const [bundles, setBundles] = useState<Record<string, CourseBundle>>({});
+  const [bundleErrors, setBundleErrors] = useState<Record<string, CourseBundleErrors>>({});
+  const [selectedCertificate, setSelectedCertificate] = useState<CertificateRecord | null>(null);
+  const [coursesMap, setCoursesMap] = useState<Record<string, Course>>({});
   const [activeCourseId, setActiveCourseId] = useState<string | null>(null);
   const [playingLesson, setPlayingLesson] = useState<Lesson | null>(null);
   const [activeExamSession, setActiveExamSession] = useState<{
@@ -117,8 +143,9 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
     const uid = user.uid;
     setLoading(true);
     try {
-      const [enr, grd, cert, ann, atts, subs, libHist, readProg] = await Promise.all([
+      const [enr, regs, grd, cert, ann, atts, subs, libHist, readProg, pubCourses] = await Promise.all([
         fetchStudentEnrollments(uid),
+        fetchStudentRegistrations(uid).catch(() => []),
         fetchStudentGrades(uid),
         fetchStudentCertificates(uid),
         fetchStudentAnnouncements(),
@@ -126,8 +153,15 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
         fetchStudentSubmissions(uid),
         fetchStudentLibraryHistory(uid).catch(() => []),
         fetchStudentReadingProgress(uid).catch(() => []),
+        fetchPublishedCourses().catch(() => []),
       ]);
+      const nextCourseMap: Record<string, Course> = {};
+      pubCourses.forEach((c) => {
+        nextCourseMap[c.id] = c;
+      });
+      setCoursesMap(nextCourseMap);
       setEnrollments(enr);
+      setRegistrations(regs);
       setGrades(grd);
       setCertificates(cert);
       setAnnouncements(ann.slice(0, 5));
@@ -143,31 +177,26 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
         setReadingAvgPercent(null);
       }
 
-      // Load course bundles for enrolled courses
+      // Load course bundles independently using Promise.allSettled so one failure never hides materials
       const nextBundles: Record<string, CourseBundle> = {};
+      const nextBundleErrors: Record<string, CourseBundleErrors> = {};
       await Promise.all(
         enr.map(async (enrollment) => {
-          try {
-            const [modules, lessons, materials, exams, assignments] = await Promise.all([
-              fetchCourseModules(enrollment.courseId),
-              fetchCourseLessons(enrollment.courseId),
-              fetchCourseMaterials(enrollment.courseId),
-              fetchCourseExams(enrollment.courseId, true),
-              fetchCourseAssignments(enrollment.courseId),
-            ]);
-            nextBundles[enrollment.courseId] = { modules, lessons, materials, exams, assignments };
-          } catch {
-            nextBundles[enrollment.courseId] = {
-              modules: [],
-              lessons: [],
-              materials: [],
-              exams: [],
-              assignments: [],
-            };
+          const { bundle, errors } = await loadCourseBundleSafely({
+            modules: () => fetchCourseModules(enrollment.courseId),
+            lessons: () => fetchCourseLessons(enrollment.courseId),
+            materials: () => fetchCourseMaterials(enrollment.courseId),
+            exams: () => fetchCourseExams(enrollment.courseId, true),
+            assignments: () => fetchCourseAssignments(enrollment.courseId),
+          });
+          nextBundles[enrollment.courseId] = bundle;
+          if (Object.keys(errors).length > 0) {
+            nextBundleErrors[enrollment.courseId] = errors;
           }
         })
       );
       setBundles(nextBundles);
+      setBundleErrors(nextBundleErrors);
       if (enr.length > 0 && !activeCourseId) {
         setActiveCourseId(enr[0].courseId);
       }
@@ -194,6 +223,7 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
       return {
         exam: ex,
         courseTitle: e.courseTitle,
+        examWeight: coursesMap[e.courseId]?.examWeight ?? ex.weight ?? 60,
         released: isReleasedYet(mod?.releaseDate),
         releaseDate: mod?.releaseDate,
       };
@@ -251,19 +281,20 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
     try {
       await updateEnrollmentLessonProgress(enrollment.id, nextLessons, nextMods, totalUnits);
       setEnrollments((prev) =>
-        prev.map((e) =>
-          e.id === enrollment.id
-            ? {
-                ...e,
-                completedLessonIds: nextLessons,
-                completedModuleIds: nextMods,
-                progressPercent:
-                  totalUnits > 0
-                    ? Math.min(100, Math.round(((bundle.lessons.length > 0 ? nextLessons.length : nextMods.length) / totalUnits) * 100))
-                    : 0,
-              }
-            : e
-        )
+        prev.map((e) => {
+          if (e.id !== enrollment.id) return e;
+          const nextPct =
+            totalUnits > 0
+              ? Math.min(100, Math.round(((bundle.lessons.length > 0 ? nextLessons.length : nextMods.length) / totalUnits) * 100))
+              : 0;
+          return {
+            ...e,
+            completedLessonIds: nextLessons,
+            completedModuleIds: nextMods,
+            progressPercent: nextPct,
+            selfDeclaredProgressPercent: nextPct,
+          };
+        })
       );
     } catch {
       setStatusMsg({ type: 'err', text: 'Não foi possível atualizar a conclusão da aula.' });
@@ -286,20 +317,21 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
     try {
       await updateEnrollmentLessonProgress(enrollment.id, currentLessons, nextMods, totalUnits);
       setEnrollments((prev) =>
-        prev.map((e) =>
-          e.id === enrollment.id
-            ? {
-                ...e,
-                completedModuleIds: nextMods,
-                progressPercent:
-                  bundle.lessons.length > 0
-                    ? e.progressPercent
-                    : bundle.modules.length > 0
-                      ? Math.min(100, Math.round((nextMods.length / bundle.modules.length) * 100))
-                      : 0,
-              }
-            : e
-        )
+        prev.map((e) => {
+          if (e.id !== enrollment.id) return e;
+          const nextPct =
+            bundle.lessons.length > 0
+              ? e.selfDeclaredProgressPercent ?? e.progressPercent
+              : bundle.modules.length > 0
+                ? Math.min(100, Math.round((nextMods.length / bundle.modules.length) * 100))
+                : 0;
+          return {
+            ...e,
+            completedModuleIds: nextMods,
+            progressPercent: nextPct,
+            selfDeclaredProgressPercent: nextPct,
+          };
+        })
       );
     } catch {
       setStatusMsg({ type: 'err', text: 'Erro ao atualizar módulo.' });
@@ -322,12 +354,16 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
       });
       return;
     }
-    if (existingForExam.length >= exam.maxAttempts) {
+    const maxExistingNum = existingForExam.reduce(
+      (max, item) => Math.max(max, item.attemptNumber || 0),
+      existingForExam.length
+    );
+    const nextNum = maxExistingNum + 1;
+    if (existingForExam.length >= exam.maxAttempts || nextNum > exam.maxAttempts) {
       setStatusMsg({ type: 'err', text: 'Você já atingiu o limite máximo de tentativas desta prova.' });
       return;
     }
     try {
-      const nextNum = existingForExam.length + 1;
       const attemptId = await startExamAttempt({
         examId: exam.id,
         courseId: exam.courseId,
@@ -335,10 +371,17 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
         studentId: user.uid,
         studentName: profile?.displayName || user.displayName || user.email || 'Aluno',
         attemptNumber: nextNum,
+        maxAttempts: exam.maxAttempts,
       });
       setActiveExamSession({ exam, attemptId, attemptNumber: nextNum });
-    } catch {
-      setStatusMsg({ type: 'err', text: 'Não foi possível iniciar a avaliação.' });
+    } catch (err) {
+      setStatusMsg({
+        type: 'err',
+        text:
+          err instanceof Error && (err.message.includes('duplicada') || err.message.includes('limite máximo'))
+            ? err.message
+            : 'Não foi possível iniciar a avaliação.',
+      });
     }
   }
 
@@ -473,8 +516,9 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
                     if (verified) {
                       setStatusMsg({
                         type: 'ok',
-                        text: 'E-mail confirmado com sucesso! Todas as funções acadêmicas foram liberadas.',
+                        text: 'E-mail confirmado com sucesso! Recarregando seus cursos, aulas e materiais...',
                       });
+                      await loadDashboard();
                     } else {
                       setStatusMsg({
                         type: 'err',
@@ -540,6 +584,7 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
         <div className="flex flex-wrap gap-1 border-b border-line mb-8">
           {[
             { id: 'cursos' as StudentTab, label: 'Cursos e aulas', icon: BookOpen },
+            { id: 'inscricoes' as StudentTab, label: 'Inscrições e pagamentos', icon: CreditCard },
             { id: 'provas' as StudentTab, label: 'Avaliações', icon: ClipboardList },
             { id: 'trabalhos' as StudentTab, label: 'Trabalhos', icon: FileUp },
             { id: 'notas' as StudentTab, label: 'Notas e histórico', icon: CheckSquare },
@@ -596,6 +641,9 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
                       const isExpanded = activeCourseId === enrollment.courseId;
                       const bundle = bundles[enrollment.courseId];
                       const mods = bundle?.modules || [];
+                      const selfPct = enrollment.selfDeclaredProgressPercent ?? enrollment.progressPercent;
+                      const validatedPct = enrollment.validatedProgressPercent ?? 0;
+                      const isValidatedDone = enrollment.academicCompletionStatus === 'concluido_validado';
                       return (
                         <article key={enrollment.id} className="bg-white border border-line">
                           <div className="p-6">
@@ -608,16 +656,42 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
                                   {enrollment.courseTitle}
                                 </h2>
                               </div>
-                              <span className="font-mono text-lg font-medium text-navy-900 tabular-nums">
-                                {enrollment.progressPercent}%
+                              <span
+                                className={`text-xs font-semibold px-2.5 py-1 border ${
+                                  isValidatedDone
+                                    ? 'border-gold-500 bg-gold-100 text-navy-900'
+                                    : 'border-line-strong bg-canvas text-ink-muted'
+                                }`}
+                              >
+                                {isValidatedDone ? 'Concluído e validado' : 'Aguardando aprovação nos módulos'}
                               </span>
                             </div>
 
-                            <div className="w-full h-2 bg-canvas overflow-hidden mb-4">
-                              <div
-                                className="h-full bg-navy-900 transition-all duration-300"
-                                style={{ width: `${enrollment.progressPercent}%` }}
-                              />
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
+                              <div>
+                                <div className="flex items-center justify-between text-xs mb-1">
+                                  <span className="text-ink-subtle">Progresso de estudo (autodeclarado)</span>
+                                  <span className="font-mono font-medium text-navy-900 tabular-nums">{selfPct}%</span>
+                                </div>
+                                <div className="w-full h-2 bg-canvas overflow-hidden">
+                                  <div
+                                    className="h-full bg-navy-900/70 transition-all duration-300"
+                                    style={{ width: `${selfPct}%` }}
+                                  />
+                                </div>
+                              </div>
+                              <div>
+                                <div className="flex items-center justify-between text-xs mb-1">
+                                  <span className="text-ink-subtle">Conclusão acadêmica validada</span>
+                                  <span className="font-mono font-medium text-gold-700 tabular-nums">{validatedPct}%</span>
+                                </div>
+                                <div className="w-full h-2 bg-canvas overflow-hidden">
+                                  <div
+                                    className="h-full bg-gold-500 transition-all duration-300"
+                                    style={{ width: `${validatedPct}%` }}
+                                  />
+                                </div>
+                              </div>
                             </div>
 
                             <button
@@ -633,9 +707,29 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
 
                           {isExpanded && (
                             <div className="border-t border-line px-6 py-5 bg-canvas/40 space-y-5">
+                              {enrollment.status !== 'ativa' && (
+                                <div className="bg-gold-100 border border-gold-500/60 p-3.5 text-xs text-navy-900">
+                                  Sua matrícula neste curso está com situação <strong>{enrollment.status}</strong>. Materiais, aulas e avaliações protegidos exigem matrícula ativa e e-mail confirmado.
+                                </div>
+                              )}
+                              {bundleErrors[enrollment.courseId] &&
+                                Object.keys(bundleErrors[enrollment.courseId]).length > 0 && (
+                                  <div className="bg-white border border-red-700/40 p-3.5 text-xs text-red-900 space-y-1">
+                                    <p className="font-semibold">
+                                      Alguns conteúdos deste curso não puderam ser carregados agora:
+                                    </p>
+                                    {Object.entries(bundleErrors[enrollment.courseId]).map(
+                                      ([key, message]) => (
+                                        <p key={key}>• {message}</p>
+                                      )
+                                    )}
+                                  </div>
+                                )}
                               {mods.length === 0 ? (
                                 <p className="text-sm text-ink-muted">
-                                  Nenhum módulo cadastrado para este curso ainda.
+                                  {bundleErrors[enrollment.courseId]?.modules
+                                    ? 'Não foi possível exibir os módulos deste curso devido ao erro acima.'
+                                    : 'Nenhum módulo cadastrado para este curso ainda.'}
                                 </p>
                               ) : (
                                 mods.map((mod) => {
@@ -675,6 +769,13 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
                                             {!modReleased && (
                                               <p className="text-xs text-amber-800 mt-0.5">
                                                 Liberação prevista em {mod.releaseDate}
+                                                {modMaterials.length > 0
+                                                  ? ` · ${modMaterials.length} ${
+                                                      modMaterials.length === 1
+                                                        ? 'material aguardando liberação'
+                                                        : 'materiais aguardando liberação'
+                                                    }`
+                                                  : ''}
                                               </p>
                                             )}
                                           </div>
@@ -715,24 +816,41 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
                                                       ) : (
                                                         <Lock className="w-3.5 h-3.5 text-ink-subtle shrink-0" />
                                                       )}
-                                                      <span className="text-sm text-ink truncate">
-                                                        {les.order}. {les.title}
-                                                      </span>
+                                                      <div className="min-w-0">
+                                                        {les.discipline && (
+                                                          <p className="text-[11px] font-medium text-gold-700 truncate">
+                                                            {les.discipline}
+                                                          </p>
+                                                        )}
+                                                        <span className="text-sm text-ink block truncate">
+                                                          {les.order}. {les.title}
+                                                        </span>
+                                                      </div>
                                                     </div>
                                                     <div className="flex items-center gap-3 shrink-0">
                                                       <span className="text-xs text-ink-subtle tabular-nums">
                                                         {les.durationMinutes} min
                                                       </span>
-                                                      {lesReleased && les.videoUrl && (
-                                                        <button
-                                                          type="button"
-                                                          onClick={() => setPlayingLesson(les)}
-                                                          className="inline-flex items-center gap-1 text-xs font-semibold text-navy-900 hover:text-gold-700 cursor-pointer"
-                                                        >
-                                                          <Video className="w-3.5 h-3.5" />
-                                                          Assistir
-                                                        </button>
-                                                      )}
+                                                      {lesReleased &&
+                                                        (les.videoUrl || les.contentText || les.contentSummary) && (
+                                                          <button
+                                                            type="button"
+                                                            onClick={() => setPlayingLesson(les)}
+                                                            className="inline-flex items-center gap-1 text-xs font-semibold text-navy-900 hover:text-gold-700 cursor-pointer"
+                                                          >
+                                                            {les.videoUrl ? (
+                                                              <>
+                                                                <Video className="w-3.5 h-3.5" />
+                                                                Assistir
+                                                              </>
+                                                            ) : (
+                                                              <>
+                                                                <BookOpen className="w-3.5 h-3.5" />
+                                                                Abrir aula
+                                                              </>
+                                                            )}
+                                                          </button>
+                                                        )}
                                                     </div>
                                                   </div>
                                                 );
@@ -740,24 +858,67 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
                                             </div>
                                           )}
 
-                                          {modMaterials.length > 0 && (
-                                            <div className="pt-2 border-t border-line/70 flex flex-wrap gap-x-5 gap-y-2">
-                                              {modMaterials.map((mat) => (
-                                                <a
-                                                  key={mat.id}
-                                                  href={mat.fileUrl}
-                                                  target="_blank"
-                                                  rel="noreferrer"
-                                                  className="inline-flex items-center gap-1 text-xs font-medium text-navy-900 hover:text-gold-700 underline"
-                                                >
-                                                  <ExternalLink className="w-3 h-3" />
-                                                  {mat.title}
-                                                </a>
-                                              ))}
+                                          {modMaterials.length > 0 ? (
+                                            <div className="pt-3 border-t border-line/70 space-y-2">
+                                              <p className="text-[11px] font-semibold text-navy-900 flex items-center gap-1.5">
+                                                <FileText className="w-3.5 h-3.5 text-gold-700" />
+                                                Materiais e apostilas ({modMaterials.length})
+                                              </p>
+                                              <ul className="space-y-2">
+                                                {modMaterials.map((mat) => {
+                                                  const hasSafeLink = isSafeHttpsUrl(mat.fileUrl);
+                                                  const typeLabel =
+                                                    MATERIAL_TYPE_LABELS[mat.materialType] ||
+                                                    mat.materialType.replace('_', ' ');
+                                                  return (
+                                                    <li
+                                                      key={mat.id}
+                                                      className="bg-canvas/70 border border-line px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                                                    >
+                                                      <div className="min-w-0 space-y-0.5">
+                                                        <p className="text-[11px] font-medium text-gold-700">
+                                                          {typeLabel}
+                                                        </p>
+                                                        <p className="text-xs font-semibold text-navy-900 break-words">
+                                                          {mat.title}
+                                                        </p>
+                                                        {mat.description && (
+                                                          <p className="text-xs text-ink-muted leading-relaxed">
+                                                            {mat.description}
+                                                          </p>
+                                                        )}
+                                                      </div>
+                                                      {hasSafeLink ? (
+                                                        <a
+                                                          href={mat.fileUrl}
+                                                          target="_blank"
+                                                          rel="noopener noreferrer"
+                                                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-navy-900 text-white text-xs font-medium hover:bg-navy-800 transition-colors shrink-0 self-start sm:self-center"
+                                                        >
+                                                          <ExternalLink className="w-3 h-3" />
+                                                          Abrir material
+                                                        </a>
+                                                      ) : (
+                                                        <span className="text-[11px] text-red-800 font-medium shrink-0">
+                                                          Link indisponível (use HTTPS válido)
+                                                        </span>
+                                                      )}
+                                                    </li>
+                                                  );
+                                                })}
+                                              </ul>
+                                            </div>
+                                          ) : bundleErrors[enrollment.courseId]?.materials ? (
+                                            <div className="pt-2 border-t border-line/70 text-xs text-red-800">
+                                              {bundleErrors[enrollment.courseId].materials}
+                                            </div>
+                                          ) : (
+                                            <div className="pt-2 border-t border-line/70 text-xs text-ink-subtle">
+                                              Nenhum material ou apostila publicado neste módulo até o momento.
                                             </div>
                                           )}
 
-                                          {modLessons.length === 0 && modMaterials.length === 0 && (
+                                          {modLessons.length === 0 && modMaterials.length === 0 && !bundleErrors[enrollment.courseId]?.materials && (
                                             <p className="text-xs text-ink-subtle">
                                               Aulas e apostilas deste módulo serão publicadas pela coordenação.
                                             </p>
@@ -780,39 +941,54 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
                   {playingLesson && (
                     <div className="bg-white border border-navy-900 p-4 space-y-3">
                       <div className="flex items-start justify-between gap-2">
-                        <h3 className="text-sm font-semibold text-navy-900">{playingLesson.title}</h3>
+                        <div>
+                          {playingLesson.discipline && (
+                            <p className="text-[11px] font-medium text-gold-700 mb-0.5">
+                              {playingLesson.discipline}
+                            </p>
+                          )}
+                          <h3 className="text-sm font-semibold text-navy-900">{playingLesson.title}</h3>
+                        </div>
                         <button
                           type="button"
                           onClick={() => setPlayingLesson(null)}
-                          className="text-xs text-ink-subtle hover:text-navy-900 cursor-pointer"
+                          className="text-xs text-ink-subtle hover:text-navy-900 cursor-pointer shrink-0"
                         >
                           Fechar
                         </button>
                       </div>
-                      {extractYouTubeEmbedUrl(playingLesson.videoUrl) ? (
-                        <div className="aspect-video bg-navy-950">
-                          <iframe
-                            src={extractYouTubeEmbedUrl(playingLesson.videoUrl) || ''}
-                            title={playingLesson.title}
-                            className="w-full h-full"
-                            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                            allowFullScreen
-                          />
-                        </div>
-                      ) : (
-                        <a
-                          href={playingLesson.videoUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-xs underline text-navy-900"
-                        >
-                          Abrir vídeo em nova aba
-                        </a>
+                      {playingLesson.videoUrl && (
+                        extractYouTubeEmbedUrl(playingLesson.videoUrl) ? (
+                          <div className="aspect-video bg-navy-950">
+                            <iframe
+                              src={extractYouTubeEmbedUrl(playingLesson.videoUrl) || ''}
+                              title={playingLesson.title}
+                              className="w-full h-full"
+                              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                              allowFullScreen
+                            />
+                          </div>
+                        ) : (
+                          <a
+                            href={playingLesson.videoUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-xs underline text-navy-900"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            Abrir vídeo em nova aba
+                          </a>
+                        )
                       )}
                       {playingLesson.contentSummary && (
                         <p className="text-xs text-ink-muted leading-relaxed">
                           {playingLesson.contentSummary}
                         </p>
+                      )}
+                      {playingLesson.contentText && (
+                        <div className="border-t border-line pt-3 text-xs text-ink leading-relaxed whitespace-pre-line max-h-96 overflow-y-auto">
+                          {playingLesson.contentText}
+                        </div>
                       )}
                     </div>
                   )}
@@ -879,7 +1055,7 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
                     Nenhuma avaliação publicada nos seus cursos matriculados até o momento.
                   </div>
                 ) : (
-                  allPublishedExams.map(({ exam, courseTitle, released, releaseDate }) => {
+                  allPublishedExams.map(({ exam, courseTitle, examWeight, released, releaseDate }) => {
                     const myAttempts = attempts.filter((a) => a.examId === exam.id);
                     const canStart =
                       released &&
@@ -894,7 +1070,7 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
                       <article key={exam.id} className="bg-white border border-line p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                         <div>
                           <p className="text-xs text-gold-700 font-medium tabular-nums">
-                            {courseTitle} · {exam.durationMinutes || 45} min · Peso 60% · Tentativas: {myAttempts.length}/{exam.maxAttempts}
+                            {courseTitle} · {exam.durationMinutes || 45} min · Peso {examWeight}% · Tentativas: {myAttempts.length}/{exam.maxAttempts}
                           </p>
                           <h3 className="font-display text-xl font-semibold text-navy-900 mt-0.5">
                             {exam.title}
@@ -958,7 +1134,7 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
                           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                             <div>
                               <p className="text-xs text-gold-700 font-medium tabular-nums">
-                                {e.courseTitle} · Peso 40%
+                                {e.courseTitle} · Peso {coursesMap[e.courseId]?.assignmentWeight ?? assignment.weight ?? 40}%
                                 {assignment.dueDate ? ` · Prazo ${assignment.dueDate}` : ''}
                               </p>
                               <h3 className="font-display text-xl font-semibold text-navy-900 mt-0.5">
@@ -1041,16 +1217,16 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
               <div className="bg-white border border-line overflow-x-auto">
                 {grades.length === 0 ? (
                   <div className="p-8 text-sm text-ink-muted">
-                    Nenhuma nota registrada até o momento. Cada módulo exige prova (60%) e trabalho
-                    acadêmico (40%) com média mínima 7,0.
+                    Nenhuma nota registrada até o momento. Os pesos de prova, trabalho e a média
+                    mínima de aprovação seguem os critérios definidos em cada curso.
                   </div>
                 ) : (
                   <table className="w-full text-sm text-left">
                     <thead className="border-b border-line bg-canvas text-xs text-ink-subtle">
                       <tr>
                         <th className="py-3 px-4 font-semibold">Módulo</th>
-                        <th className="py-3 px-4 font-semibold text-right">Prova (60%)</th>
-                        <th className="py-3 px-4 font-semibold text-right">Trabalho (40%)</th>
+                        <th className="py-3 px-4 font-semibold text-right">Prova</th>
+                        <th className="py-3 px-4 font-semibold text-right">Trabalho</th>
                         <th className="py-3 px-4 font-semibold text-right">Recuperação</th>
                         <th className="py-3 px-4 font-semibold text-right">Média final</th>
                         <th className="py-3 px-4 font-semibold">Situação</th>
@@ -1114,6 +1290,116 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
               </div>
             )}
 
+            {tab === 'inscricoes' && (
+              <div className="space-y-4">
+                {registrations.length === 0 ? (
+                  <div className="bg-white border border-line p-8 text-sm text-ink-muted">
+                    Você não possui solicitações financeiras de inscrição pendentes ou registradas.
+                    Cursos gratuitos matriculados aparecem diretamente em "Cursos e aulas".
+                  </div>
+                ) : (
+                  registrations.map((reg) => {
+                    const courseObj = coursesMap[reg.courseId];
+                    const canPayOrRetry =
+                      reg.status === 'pending_payment' || reg.status === 'rejected';
+                    const canCancel =
+                      reg.status === 'pending_payment' || reg.status === 'pending_confirmation';
+                    return (
+                      <div
+                        key={reg.id}
+                        className="bg-white border border-line p-6 flex flex-col sm:flex-row sm:items-start justify-between gap-4"
+                      >
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`text-xs font-semibold px-2 py-0.5 border ${
+                                reg.status === 'active'
+                                  ? 'border-gold-500 bg-gold-100 text-navy-900'
+                                  : reg.status === 'rejected' || reg.status === 'cancelled'
+                                    ? 'border-red-700/40 bg-red-50 text-red-900'
+                                    : 'border-line-strong bg-canvas text-navy-900'
+                              }`}
+                            >
+                              {REGISTRATION_STATUS_LABELS[reg.status]}
+                            </span>
+                            <span className="text-xs text-ink-subtle">
+                              Financeiro: {PAYMENT_STATUS_LABELS[reg.paymentStatus]}
+                            </span>
+                          </div>
+                          <h3 className="font-display text-xl font-semibold text-navy-900">
+                            {reg.courseTitle}
+                          </h3>
+                          <p className="text-xs text-ink-muted tabular-nums">
+                            Método: {reg.paymentMethod === 'cupom_100' ? `Cupom 100% (${reg.couponCode || '—'})` : 'PIX'}
+                            {' · '}Taxa original: {formatBRLFromCents(reg.originalFeeCents)}
+                            {' · '}Desconto: {formatBRLFromCents(reg.discountCents)}
+                            {' · '}Valor final: <strong>{formatBRLFromCents(reg.finalFeeCents)}</strong>
+                          </p>
+                          {reg.pixTransactionId && (
+                            <p className="text-xs text-ink-subtle font-mono">
+                              PIX informado: {reg.pixReportedDate || '—'} · ID: {reg.pixTransactionId}
+                            </p>
+                          )}
+                          {reg.status === 'rejected' && reg.rejectionReason && (
+                            <p className="text-xs text-red-800 font-medium">
+                              Motivo da recusa: {reg.rejectionReason}
+                            </p>
+                          )}
+                          {reg.status !== 'active' && (
+                            <p className="text-[11px] text-ink-subtle">
+                              O acesso às aulas deste curso será liberado somente após confirmação administrativa.
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap sm:flex-col gap-2 shrink-0">
+                          {reg.status === 'active' ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveCourseId(reg.courseId);
+                                setTab('cursos');
+                              }}
+                              className="px-4 py-2 bg-navy-900 text-white text-xs font-medium cursor-pointer"
+                            >
+                              Acessar curso
+                            </button>
+                          ) : (
+                            canPayOrRetry &&
+                            courseObj && (
+                              <button
+                                type="button"
+                                onClick={() => setCheckoutTarget({ course: courseObj, registration: reg })}
+                                className="px-4 py-2 bg-navy-900 text-white text-xs font-medium hover:bg-navy-800 cursor-pointer"
+                              >
+                                {reg.status === 'rejected' ? 'Reenviar / Cupom' : 'Pagar / Informar PIX'}
+                              </button>
+                            )
+                          )}
+                          {canCancel && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await cancelOwnRegistration(reg.id);
+                                  setStatusMsg({ type: 'ok', text: 'Inscrição cancelada.' });
+                                  await loadDashboard();
+                                } catch {
+                                  setStatusMsg({ type: 'err', text: 'Não foi possível cancelar a inscrição.' });
+                                }
+                              }}
+                              className="px-4 py-2 border border-line-strong text-xs text-ink-muted hover:text-red-800 cursor-pointer"
+                            >
+                              Cancelar inscrição
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
             {tab === 'certificados' && (
               <div className="space-y-4">
                 {certificates.length === 0 ? (
@@ -1142,13 +1428,23 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
                           {cert.workloadHours}h
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onNavigate('certificados')}
-                        className="px-4 py-2 border border-navy-900 text-navy-900 text-sm font-medium hover:bg-navy-900 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        Abrir validador
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCertificate(cert)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 bg-navy-900 text-white text-sm font-medium hover:bg-navy-800 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <Download className="w-4 h-4" />
+                          {cert.status === 'emitido' ? 'Visualizar / Baixar PDF' : 'Ver registro'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('certificados')}
+                          className="px-4 py-2 border border-navy-900 text-navy-900 text-sm font-medium hover:bg-navy-900 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          Abrir validador
+                        </button>
+                      </div>
                     </div>
                   ))
                 )}
@@ -1237,6 +1533,20 @@ export function StudentDashboard({ onNavigate }: { onNavigate: (route: AppRoute)
             });
             await loadDashboard();
           }}
+        />
+      )}
+      {checkoutTarget && (
+        <CourseCheckoutModal
+          course={checkoutTarget.course}
+          existingRegistration={checkoutTarget.registration}
+          onClose={() => setCheckoutTarget(null)}
+          onUpdated={loadDashboard}
+        />
+      )}
+      {selectedCertificate && (
+        <CertificateDownloadModal
+          certificate={selectedCertificate}
+          onClose={() => setSelectedCertificate(null)}
         />
       )}
     </div>

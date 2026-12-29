@@ -31,13 +31,16 @@ function sanitizeFileName(name: string): string {
     .slice(0, 120);
 }
 
+export const STORAGE_SPARK_ALTERNATIVE_NOTE =
+  'No plano gratuito (Firebase Spark) com banco Firestore nomeado, recomenda-se anexar apostilas por link HTTPS externo (ex.: Google Drive, OneDrive ou repositório institucional com permissão de leitura).';
+
 export function mapStorageError(error: unknown): string {
   const code = (error as { code?: string })?.code ?? '';
   if (code === 'storage/unauthorized') {
-    return 'Permissão negada no Firebase Storage. Confirme seu e-mail e verifique se as regras de storage.rules foram publicadas no Console do Firebase.';
+    return 'Permissão negada no Firebase Storage. No plano gratuito sem backend de Custom Claims, utilize links HTTPS externos (ex.: Google Drive ou OneDrive com acesso controlado).';
   }
   if (code === 'storage/bucket-not-found' || code === 'storage/project-not-found') {
-    return 'O Firebase Storage ainda não foi ativado neste projeto. Ative-o no Console do Firebase (Storage → Get Started).';
+    return 'O Firebase Storage não está ativo neste projeto. Você pode anexar materiais por link HTTPS externo gratuitamente.';
   }
   if (code === 'storage/canceled') {
     return 'O envio do arquivo foi cancelado.';
@@ -45,7 +48,7 @@ export function mapStorageError(error: unknown): string {
   if (code === 'storage/retry-limit-exceeded') {
     return 'Tempo limite excedido ao enviar arquivo. Verifique sua conexão e tente novamente.';
   }
-  return 'Falha ao enviar arquivo para o Firebase Storage. Verifique se o serviço está ativado no Console do Firebase.';
+  return 'Falha ao enviar arquivo para o Firebase Storage. Como alternativa gratuita, utilize um link HTTPS externo.';
 }
 
 export async function uploadStudentSubmissionFile(params: {

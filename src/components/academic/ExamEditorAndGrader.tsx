@@ -117,6 +117,7 @@ export function ExamEditorAndGrader({ courses }: Props) {
     setBusy(true);
     setMsg(null);
     try {
+      const activeCourse = courses.find((c) => c.id === selectedCourseId);
       const id = await createExam({
         courseId: selectedCourseId,
         moduleId: eModuleId,
@@ -124,6 +125,7 @@ export function ExamEditorAndGrader({ courses }: Props) {
         instructions: eInstructions,
         durationMinutes: Number(eDuration),
         maxAttempts: Number(eMaxAttempts),
+        weight: activeCourse?.examWeight ?? 60,
         published: false,
       });
       setETitle('');
@@ -180,6 +182,8 @@ export function ExamEditorAndGrader({ courses }: Props) {
     try {
       const result = await autoGradeAttemptByStaff(attempt);
       const mod = modules.find((m) => m.id === attempt.moduleId);
+      const activeCourse = courses.find((c) => c.id === attempt.courseId);
+      const examWeight = activeCourse?.examWeight ?? 60;
       await recordModuleGrade({
         studentId: attempt.studentId,
         studentName: attempt.studentName || attempt.studentId,
@@ -188,12 +192,19 @@ export function ExamEditorAndGrader({ courses }: Props) {
         moduleTitle: mod?.title || attempt.moduleId,
         examScore: result.normalizedScore,
         note: `Correção automática (tentativa #${attempt.attemptNumber})`,
+        criteria: activeCourse
+          ? {
+              examWeight: activeCourse.examWeight,
+              assignmentWeight: activeCourse.assignmentWeight,
+              minPassingGrade: activeCourse.minPassingGrade,
+            }
+          : undefined,
       });
       setMsg({
         type: 'ok',
         text: `Tentativa corrigida automaticamente: ${result.normalizedScore
           .toFixed(2)
-          .replace('.', ',')}/10 (${result.earned}/${result.maxScore} pts) e lançada no boletim (peso 60%).`,
+          .replace('.', ',')}/10 (${result.earned}/${result.maxScore} pts) e lançada no boletim (peso ${examWeight}%).`,
       });
       await loadCourseExamsData(selectedCourseId);
     } catch (err) {
@@ -259,7 +270,9 @@ export function ExamEditorAndGrader({ courses }: Props) {
 
       {/* Criar nova prova */}
       <form onSubmit={handleCreateExam} className="bg-white border border-line p-6 space-y-4">
-        <h3 className="font-display text-lg font-semibold text-navy-900">Criar avaliação (peso 60%)</h3>
+        <h3 className="font-display text-lg font-semibold text-navy-900">
+          Criar avaliação (peso {courses.find((c) => c.id === selectedCourseId)?.examWeight ?? 60}%)
+        </h3>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <select
             value={eModuleId}
@@ -362,8 +375,20 @@ export function ExamEditorAndGrader({ courses }: Props) {
                     <button
                       type="button"
                       onClick={async () => {
-                        await deleteExam(ex.id);
-                        await loadCourseExamsData(selectedCourseId);
+                        setMsg(null);
+                        try {
+                          await deleteExam(ex.id, selectedCourseId);
+                          setMsg({ type: 'ok', text: `Prova "${ex.title}" excluída.` });
+                          await loadCourseExamsData(selectedCourseId);
+                        } catch (err) {
+                          setMsg({
+                            type: 'err',
+                            text:
+                              err instanceof Error && err.message
+                                ? err.message
+                                : 'Não foi possível excluir esta prova.',
+                          });
+                        }
                       }}
                       className="text-red-700 hover:text-red-900 cursor-pointer"
                     >

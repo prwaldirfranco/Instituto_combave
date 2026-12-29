@@ -24,6 +24,8 @@ import {
   QuestionType,
   Submission,
   SubmissionStatus,
+  makeExamAttemptId,
+  validateMaterialInput,
 } from '../types/academic';
 import { db, handleFirestoreError, OperationType } from './firebase';
 
@@ -47,8 +49,10 @@ export async function createLesson(input: {
   courseId: string;
   moduleId: string;
   order: number;
+  discipline?: string;
   title: string;
   contentSummary?: string;
+  contentText?: string;
   videoUrl?: string;
   durationMinutes: number;
   releaseDate?: string;
@@ -64,7 +68,9 @@ export async function createLesson(input: {
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  if (input.discipline?.trim()) payload.discipline = input.discipline.trim().slice(0, 120);
   if (input.contentSummary?.trim()) payload.contentSummary = input.contentSummary.trim().slice(0, 1200);
+  if (input.contentText?.trim()) payload.contentText = input.contentText.trim().slice(0, 4000);
   if (input.videoUrl?.trim()) payload.videoUrl = input.videoUrl.trim().slice(0, 400);
   if (input.releaseDate?.trim()) payload.releaseDate = input.releaseDate.trim().slice(0, 40);
 
@@ -75,14 +81,50 @@ export async function createLesson(input: {
       courseId: input.courseId,
       moduleId: input.moduleId,
       order: payload.order as number,
+      discipline: payload.discipline as string | undefined,
       title: payload.title as string,
       contentSummary: payload.contentSummary as string | undefined,
+      contentText: payload.contentText as string | undefined,
       videoUrl: payload.videoUrl as string | undefined,
       durationMinutes: payload.durationMinutes as number,
       releaseDate: payload.releaseDate as string | undefined,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `lessons/${id}`);
+  }
+}
+
+export async function updateLesson(
+  lessonId: string,
+  updates: {
+    order?: number;
+    discipline?: string;
+    title?: string;
+    contentSummary?: string;
+    contentText?: string;
+    videoUrl?: string;
+    durationMinutes?: number;
+    releaseDate?: string;
+  }
+): Promise<void> {
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (updates.order !== undefined) payload.order = Math.max(1, Math.min(200, Math.round(updates.order)));
+  if (updates.discipline !== undefined) payload.discipline = updates.discipline.trim().slice(0, 120);
+  if (updates.title !== undefined) payload.title = updates.title.trim().slice(0, 160);
+  if (updates.contentSummary !== undefined) payload.contentSummary = updates.contentSummary.trim().slice(0, 1200);
+  if (updates.contentText !== undefined) payload.contentText = updates.contentText.trim().slice(0, 4000);
+  if (updates.videoUrl !== undefined) payload.videoUrl = updates.videoUrl.trim().slice(0, 400);
+  if (updates.durationMinutes !== undefined) {
+    payload.durationMinutes = Math.max(1, Math.min(600, Math.round(updates.durationMinutes)));
+  }
+  if (updates.releaseDate !== undefined) payload.releaseDate = updates.releaseDate.trim().slice(0, 40);
+
+  try {
+    await updateDoc(doc(db, 'lessons', lessonId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `lessons/${lessonId}`);
   }
 }
 
@@ -114,14 +156,22 @@ export async function createMaterial(input: {
   storagePath?: string;
   description?: string;
 }): Promise<void> {
+  const check = validateMaterialInput({
+    title: input.title,
+    fileUrl: input.fileUrl,
+  });
+  if (!check.valid) {
+    throw new Error(check.error || 'Dados do material inválidos.');
+  }
+
   const id = makeId('mat');
   const payload: Record<string, unknown> = {
     id,
     courseId: input.courseId,
     moduleId: input.moduleId,
-    title: input.title.trim().slice(0, 160),
+    title: check.cleanTitle,
     materialType: input.materialType,
-    fileUrl: input.fileUrl.trim().slice(0, 500),
+    fileUrl: check.cleanUrl,
     createdAt: serverTimestamp(),
   };
   if (input.storagePath?.trim()) payload.storagePath = input.storagePath.trim().slice(0, 400);
@@ -163,6 +213,7 @@ export async function createExam(input: {
   instructions?: string;
   durationMinutes: number;
   maxAttempts: number;
+  weight?: number;
   published: boolean;
 }): Promise<string> {
   const id = makeId('prova');
@@ -173,7 +224,7 @@ export async function createExam(input: {
     title: input.title.trim().slice(0, 160),
     durationMinutes: Math.max(5, Math.min(240, Math.round(input.durationMinutes))),
     maxAttempts: Math.max(1, Math.min(10, Math.round(input.maxAttempts))),
-    weight: 60,
+    weight: Math.max(0, Math.min(100, Number(input.weight ?? 60))),
     published: input.published,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -200,10 +251,39 @@ export async function toggleExamPublished(examId: string, published: boolean): P
   }
 }
 
-export async function deleteExam(examId: string): Promise<void> {
+export async function deleteExam(examId: string, courseId?: string): Promise<void> {
   try {
-    await deleteDoc(doc(db, 'exams', examId));
+    let resolvedCourseId = courseId;
+    if (!resolvedCourseId) {
+      const exSnap = await getDoc(doc(db, 'exams', examId));
+      if (!exSnap.exists()) return;
+      resolvedCourseId = (exSnap.data() as Exam).courseId;
+    }
+
+    const attSnap = await getDocs(
+      query(collection(db, 'examAttempts'), where('courseId', '==', resolvedCourseId), limit(500))
+    );
+    const hasAttempts = attSnap.docs.some((d) => d.data().examId === examId);
+    if (hasAttempts) {
+      throw new Error(
+        'Esta prova já possui tentativas registradas por alunos. Oculte-a como rascunho em vez de excluí-la para preservar o histórico acadêmico.'
+      );
+    }
+
+    const [qsSnap, keysSnap] = await Promise.all([
+      getDocs(query(collection(db, 'questions'), where('courseId', '==', resolvedCourseId), limit(500))),
+      getDocs(query(collection(db, 'questionKeys'), where('courseId', '==', resolvedCourseId), limit(500))),
+    ]);
+
+    const batch = writeBatch(db);
+    keysSnap.docs.filter((d) => d.data().examId === examId).forEach((d) => batch.delete(d.ref));
+    qsSnap.docs.filter((d) => d.data().examId === examId).forEach((d) => batch.delete(d.ref));
+    batch.delete(doc(db, 'exams', examId));
+    await batch.commit();
   } catch (error) {
+    if (error instanceof Error && error.message.includes('histórico acadêmico')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.DELETE, `exams/${examId}`);
   }
 }
@@ -329,22 +409,46 @@ export async function startExamAttempt(input: {
   studentId: string;
   studentName: string;
   attemptNumber: number;
+  maxAttempts?: number;
 }): Promise<string> {
-  const id = makeId('tent');
+  const safeAttemptNumber = Math.max(1, Math.min(10, Math.round(input.attemptNumber)));
+  if (typeof input.maxAttempts === 'number' && safeAttemptNumber > input.maxAttempts) {
+    throw new Error('Você já atingiu o limite máximo de tentativas desta avaliação.');
+  }
+
+  const id = makeExamAttemptId(input.studentId, input.examId, safeAttemptNumber);
+  const refDoc = doc(db, 'examAttempts', id);
   try {
-    await setDoc(doc(db, 'examAttempts', id), {
+    const existingSnap = await getDoc(refDoc);
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as ExamAttempt;
+      if (existingData.status === 'em_andamento') {
+        return id;
+      }
+      throw new Error(
+        `A tentativa #${safeAttemptNumber} já foi enviada e não pode ser duplicada.`
+      );
+    }
+
+    await setDoc(refDoc, {
       id,
       examId: input.examId,
       courseId: input.courseId,
       moduleId: input.moduleId,
       studentId: input.studentId,
       studentName: input.studentName.trim().slice(0, 120),
-      attemptNumber: Math.max(1, Math.min(10, Math.round(input.attemptNumber))),
+      attemptNumber: safeAttemptNumber,
       status: 'em_andamento',
       createdAt: serverTimestamp(),
     });
     return id;
   } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('duplicada') || error.message.includes('limite máximo'))
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.CREATE, `examAttempts/${id}`);
   }
 }
@@ -418,6 +522,7 @@ export async function createAssignment(input: {
   moduleId: string;
   title: string;
   instructions?: string;
+  weight?: number;
   dueDate?: string;
 }): Promise<string> {
   const id = makeId('trab');
@@ -426,7 +531,7 @@ export async function createAssignment(input: {
     courseId: input.courseId,
     moduleId: input.moduleId,
     title: input.title.trim().slice(0, 160),
-    weight: 40,
+    weight: Math.max(0, Math.min(100, Number(input.weight ?? 40))),
     createdAt: serverTimestamp(),
   };
   if (input.instructions?.trim()) {
@@ -443,10 +548,55 @@ export async function createAssignment(input: {
   }
 }
 
-export async function deleteAssignment(assignmentId: string): Promise<void> {
+export async function updateAssignment(
+  assignmentId: string,
+  updates: {
+    title?: string;
+    instructions?: string;
+    weight?: number;
+    dueDate?: string;
+  }
+): Promise<void> {
+  const payload: Record<string, unknown> = {};
+  if (updates.title !== undefined) payload.title = updates.title.trim().slice(0, 160);
+  if (updates.instructions !== undefined) {
+    payload.instructions = updates.instructions.trim().slice(0, 1500);
+  }
+  if (updates.weight !== undefined) {
+    payload.weight = Math.max(0, Math.min(100, Number(updates.weight)));
+  }
+  if (updates.dueDate !== undefined) payload.dueDate = updates.dueDate.trim().slice(0, 40);
   try {
+    await updateDoc(doc(db, 'assignments', assignmentId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `assignments/${assignmentId}`);
+  }
+}
+
+export async function deleteAssignment(assignmentId: string, courseId?: string): Promise<void> {
+  try {
+    let resolvedCourseId = courseId;
+    if (!resolvedCourseId) {
+      const asgSnap = await getDoc(doc(db, 'assignments', assignmentId));
+      if (!asgSnap.exists()) return;
+      resolvedCourseId = (asgSnap.data() as Assignment).courseId;
+    }
+
+    const subSnap = await getDocs(
+      query(collection(db, 'submissions'), where('courseId', '==', resolvedCourseId), limit(500))
+    );
+    const hasSubmissions = subSnap.docs.some((d) => d.data().assignmentId === assignmentId);
+    if (hasSubmissions) {
+      throw new Error(
+        'Este trabalho já possui envios de alunos e não pode ser excluído para preservar o histórico acadêmico.'
+      );
+    }
+
     await deleteDoc(doc(db, 'assignments', assignmentId));
   } catch (error) {
+    if (error instanceof Error && error.message.includes('histórico acadêmico')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.DELETE, `assignments/${assignmentId}`);
   }
 }
